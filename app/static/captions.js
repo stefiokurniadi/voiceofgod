@@ -103,10 +103,17 @@ window.CaptionView = function (container, options) {
     if (!node) {
       node = document.createElement("p");
       node.dataset.id = line.id;
+      // A finished line can arrive after the next grey line is on screen
+      // (translation takes a moment). Place it by when it was spoken.
+      const start = Number(line.t0) || 0;
+      const later = [...container.querySelectorAll(":scope > [data-id]")]
+        .find((other) => Number(other.dataset.t0) > start);
       const pad = container.querySelector(":scope > .scroll-pad");
-      if (pad) container.insertBefore(node, pad);
+      if (later) container.insertBefore(node, later);
+      else if (pad) container.insertBefore(node, pad);
       else container.appendChild(node);
     }
+    node.dataset.t0 = String(Number(line.t0) || 0);
     const body = ensureBody(node);
     if (dictating(line)) renderDictation(body, text, Number(line.settled) || 0);
     else {

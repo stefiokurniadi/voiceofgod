@@ -746,3 +746,37 @@ def test_english_output_keeps_names_and_lowers_a_word_after_a_comma():
     )
     assert polish_translation("Good morning, Brothers and sisters.", set(), target="en") == "Good morning, brothers and sisters."
     assert "Lord" in finish_translation("Hari ini kita membuka firman Tuhan.", "Today we open the word of the Lord.", set(), target="en")
+
+
+def test_a_repeat_at_a_seam_is_dropped_once():
+    from app.captions import Word
+    from app.pipeline import drop_echo
+
+    heard = [Word(text, 0.0, 0.1) for text in ["Mungkin", "di", "tempat", "ini", "tidak"]]
+    assert [word.text for word in drop_echo(["tidak", "banyak", "Mungkin", "di"], heard)] == ["tempat", "ini", "tidak"]
+    assert [word.text for word in drop_echo(["menyembah-Mu."], heard)] == [word.text for word in heard]
+    assert [word.text for word in drop_echo(["Kau", "yang"], [Word("kau", 0, 1), Word("yang,", 1, 2), Word("pulihkanku", 2, 3)])] == ["pulihkanku"]
+    assert drop_echo([], heard) == heard
+    stray = [Word(text, 0.0, 0.1) for text in ["anaknya", "di", "tempat", "ini", "karena", "mereka", "punya"]]
+    assert [word.text for word in drop_echo(["tempat", "ini", "karena", "mereka"], stray)] == ["punya"]
+    assert [word.text for word in drop_echo(["kasih", "Bapa"], [Word("ya", 0, 1), Word("Bapa", 1, 2), Word("kemuliaan", 2, 3)])] == ["ya", "Bapa", "kemuliaan"]
+
+
+def test_a_line_cut_at_the_hold_limit_is_not_repeated_by_the_next_line():
+    from app.captions import Transcript, Word
+
+    config = PipelineConfig(**{**FAST.__dict__, "max_hold_seconds": 3.0, "keep_tail_seconds": 1.0})
+    pipe = pipeline_for(["ignored"], config=config)
+    words = ["one", "two", "three", "four", "five", "six."]
+    first = Transcript([Word(text, index * 0.5, (index + 1) * 0.5) for index, text in enumerate(words)])
+    pipe.buffer = np.full(16000 * 3, 0.2, dtype=np.float32)
+    cut = pipe._apply_hypothesis(first, 0.0, 10.0, True, 3.0)
+    assert cut.original == "one two three four"
+    assert pipe._cut_tail[-2:] == ["three", "four"]
+    # The audio kept after the cut is heard again from a guessed time and repeats the tail.
+    again = Transcript([Word(text, index * 0.4, (index + 1) * 0.4) for index, text in enumerate(["three", "four", "five", "six."])])
+    pipe._apply_hypothesis(again, pipe.buffer_origin, 10.0, False, 1.6)
+    assert pipe.doc["provisional"]["original"] == "five six."
+    action = pipe._detach_buffer()
+    assert action["cut_tail"][-2:] == ["three", "four"]
+    assert pipe._cut_tail == []

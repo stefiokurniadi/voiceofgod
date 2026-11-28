@@ -213,7 +213,8 @@ class CountingRecognizer(ScriptedRecognizer):
 
     def transcribe(self, audio, language, hotwords=None):
         self.lengths.append(len(np.asarray(audio)))
-        return Transcript([Word("Hello", 0.0, 0.4)])
+        word = ["Hello", "church", "family"][min(len(self.lengths) - 1, 2)]
+        return Transcript([Word(word, 0.0, 0.4)])
 
 
 @pytest.mark.asyncio
@@ -238,9 +239,10 @@ async def test_growing_audio_is_sent_once():
     assert opening.words[0].start == pytest.approx(0.0)
     assert [word.start for word in grown.words] == [pytest.approx(0.0), pytest.approx(0.4)]
     assert skipped.words == grown.words
+    assert [word.text for word in grown.words] == ["Hello", "church"]
     whole = await pipe._recognize(second, "en", None, whole=True)
     assert recognizer.lengths[-1] == 32000
-    assert whole.words[0].text == "Hello"
+    assert whole.words[0].text == "family"
 
 
 @pytest.mark.asyncio
@@ -435,3 +437,32 @@ def test_a_refused_chirp_login_is_not_retried_for_every_clip():
         words = recognizer.transcribe(audio, "en").words
         assert [word.text for word in words] == ["hello", "church"]
     assert calls == {"v2": 1, "v1": 3}
+
+
+def test_chirp_asks_for_word_times_without_hints_and_hints_without_times():
+    from app.stt import chirp_request
+
+    timed = chirp_request(b"\x00\x00", "id", "Grace Church", word_times=True)
+    assert timed["config"]["features"]["enableWordTimeOffsets"] is True
+    assert "adaptation" not in timed["config"]
+    hinted = chirp_request(b"\x00\x00", "id", "Grace Church")
+    assert "enableWordTimeOffsets" not in hinted["config"]["features"]
+    assert hinted["config"]["adaptation"]["phraseSets"][0]["inlinePhraseSet"]["phrases"][0]["value"] == "Grace Church"
+
+
+@pytest.mark.asyncio
+async def test_grey_lines_ask_google_for_times_and_the_finished_phrase_keeps_hints():
+    seen = []
+
+    class Timed(ScriptedRecognizer):
+        billed_once = True
+        timed_partials = True
+
+        def transcribe(self, audio, language, hotwords=None, timed=False):
+            seen.append(timed)
+            return Transcript([Word("Hello", 0.0, 0.4)])
+
+    pipe = SessionPipeline(document(), MemoryRepository(), Timed(["Hello"]), GlossaryTranslator(), Glossary.load(GLOSSARY_PATH), FAST)
+    await pipe._recognize(np.full(16000, 0.2, dtype=np.float32), "en", None)
+    await pipe._recognize(np.full(16000, 0.2, dtype=np.float32), "en", None, whole=True)
+    assert seen == [True, False]

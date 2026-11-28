@@ -314,8 +314,9 @@ def speech_language_codes(language: str) -> list[str]:
 def chirp_request(pcm: bytes, language: str, hotwords: str | None, word_times: bool = False) -> dict:
     """Speech-to-Text V2 body for one Chirp 3 clip.
 
-    Word timestamps and phrase hints together make Chirp return "not found",
-    so hints win. The pipeline estimates timing when the response has no words.
+    Word timestamps and phrase hints together make Chirp return "not found".
+    With word_times the hints are left out; without it, hints are sent and the
+    pipeline estimates timing.
     """
     features: dict = {"enableAutomaticPunctuation": True}
     if word_times:
@@ -330,7 +331,7 @@ def chirp_request(pcm: bytes, language: str, hotwords: str | None, word_times: b
         "model": "chirp_3",
         "features": features,
     }
-    phrases = speech_phrases(hotwords, limit=200, language=language)
+    phrases = [] if word_times else speech_phrases(hotwords, limit=200, language=language)
     if phrases:
         config["adaptation"] = {
             "phraseSets": [{
@@ -370,6 +371,9 @@ class GoogleRecognizer:
         self._lock = threading.Lock()
         self._credentials = None
         self.billed_once = True
+        # Grey lines and hold-limit cuts need real word times. Chirp cannot give
+        # them with phrase hints, so those calls ask for times instead of hints.
+        self.timed_partials = True
         self._chirp_off_until = 0.0
 
     def ensure_loaded(self) -> None:
@@ -401,14 +405,14 @@ class GoogleRecognizer:
     def _chirp_ready(self) -> bool:
         return bool(self.model.startswith("chirp") and self.project and (self.token_provider or self.credentials_path))
 
-    def transcribe(self, audio, language: str, hotwords: str | None = None) -> Transcript:
+    def transcribe(self, audio, language: str, hotwords: str | None = None, timed: bool = False) -> Transcript:
         samples = np.asarray(audio if audio is not None else [], dtype=np.float32)
         pcm = float_to_pcm16(samples)
         if not pcm:
             return Transcript([])
         if self._chirp_ready() and time.monotonic() >= self._chirp_off_until:
             try:
-                return self._transcribe_chirp(samples, pcm, language, hotwords)
+                return self._transcribe_chirp(samples, pcm, language, hotwords, timed)
             except httpx.HTTPStatusError as error:
                 if error.response.status_code in {401, 403}:
                     # A refused login will not fix itself clip by clip. Each retry
@@ -421,7 +425,7 @@ class GoogleRecognizer:
                 logger.exception("Chirp 3 failed for this clip; using the previous recognizer")
         return self._transcribe_v1(samples, pcm, language, hotwords)
 
-    def _transcribe_chirp(self, samples, pcm: bytes, language: str, hotwords: str | None) -> Transcript:
+    def _transcribe_chirp(self, samples, pcm: bytes, language: str, hotwords: str | None, timed: bool = False) -> Transcript:
         token = self._bearer()
         if not token:
             raise RuntimeError("Chirp 3 has no Google login")
@@ -433,7 +437,9 @@ class GoogleRecognizer:
         headers = {"Authorization": f"Bearer {token}", "x-goog-user-project": self.project}
         # No lock here: httpx.Client is thread-safe, and one lock made every
         # session's call wait behind every other session's call.
-        response = self._client.post(url, headers=headers, json=chirp_request(pcm, language, hotwords), timeout=self.timeout)
+        response = self._client.post(
+            url, headers=headers, json=chirp_request(pcm, language, hotwords, word_times=timed), timeout=self.timeout
+        )
         if response.status_code == 400 and "WordTimeOffsets" in response.text:
             response = self._client.post(
                 url, headers=headers, json=chirp_request(pcm, language, hotwords, word_times=False), timeout=self.timeout

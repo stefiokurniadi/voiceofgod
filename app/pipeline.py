@@ -14,13 +14,14 @@ import contextlib
 import copy
 from dataclasses import dataclass
 import difflib
+import functools
 import logging
 import re
 import time
 
 import numpy as np
 
-from app.agreement import LocalAgreement
+from app.agreement import LocalAgreement, normalise_token
 from app.audio import SAMPLE_RATE, apply_gain, clamp_input_boost, float_to_pcm16, is_voiced, pcm16_to_float, rms
 from app.captions import CaptionLine, Transcript, Word
 from app.glossary import Glossary
@@ -31,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 # Cloud recognizers paid per clip hear this much already-heard audio again for context.
 REHEAR_SECONDS = 0.6
+# How many words at a seam are compared when dropping a repeat.
+ECHO_WORDS = 6
 
 
 @dataclass
@@ -124,6 +127,9 @@ class SessionPipeline:
         self._clock: deque[tuple[float, float]] = deque(maxlen=6000)
         self._grey_task: asyncio.Task | None = None
         self._saved_at = 0.0
+        # The last words of a line cut at the hold limit. The audio kept after
+        # the cut can start with them again, so they are not repeated.
+        self._cut_tail: list[str] = []
         self._grey_last_at = 0.0
         self._grey_done: tuple[str, str] | None = None
         # A recognizer that can stream (Soniox) keeps one connection open per session.
@@ -176,6 +182,7 @@ class SessionPipeline:
             self.speaker_language = language
             self.doc["speaker_language"] = language
             self.doc["translation_language"] = target_language(language, translation)
+            self._cut_tail = []
             self.generation += 1
             self.provisional_gen += 1
             self.audio_epoch += 1
@@ -276,6 +283,7 @@ class SessionPipeline:
             self.speech_active = False
             self.silence_run = 0.0
             self.agreement.reset()
+            self._cut_tail = []
             self.generation += 1
             self.audio_epoch += 1
             self._sealed_provisional_ids.clear()
@@ -372,12 +380,15 @@ class SessionPipeline:
         if provisional and not provisional.get("hidden"):
             provisional_id = provisional["id"]
             self._sealed_provisional_ids.add(provisional_id)
+        cut_tail = self._cut_tail
+        self._cut_tail = []
         return {
             "type": "endpoint",
             "audio": audio,
             "origin": origin,
             "generation": self.generation,
             "provisional_id": provisional_id,
+            "cut_tail": cut_tail,
         }
 
     async def _decode(self) -> None:
@@ -428,7 +439,7 @@ class SessionPipeline:
             self.decoding = False
 
     def _apply_hypothesis(self, transcript: Transcript, origin: float, stt_ms: float, force_cut: bool, duration: float):
-        words = _absolute(transcript.words, origin)
+        words = drop_echo(self._cut_tail, _absolute(transcript.words, origin))
         if not words:
             return None
         if self.doc.get("banner") == "Worship":
@@ -438,6 +449,7 @@ class SessionPipeline:
         if cut:
             chosen = words[:cut]
             self._trim_to(chosen[-1].end)
+            self._cut_tail = [word.text for word in chosen[-ECHO_WORDS:]]
             if self._stream is not None:
                 self._stream.mark_taken(chosen[-1].end)
             self.generation += 1
@@ -673,7 +685,7 @@ class SessionPipeline:
                 await self._retire_provisional(action.get("provisional_id"))
                 return
             stt_ms = (time.monotonic() - started) * 1000
-            words = _absolute(transcript.words, origin)
+            words = drop_echo(action.get("cut_tail") or [], _absolute(transcript.words, origin))
             await self._wait_turn(ticket)
             if self._stale(epoch):
                 return
@@ -861,8 +873,11 @@ class SessionPipeline:
         piece, offset, cached = self._unbilled(audio)
         if piece is None:
             return Transcript(cached)
+        transcribe = self.recognizer.transcribe
+        if getattr(self.recognizer, "timed_partials", False):
+            transcribe = functools.partial(transcribe, timed=True)
         try:
-            transcript = await asyncio.to_thread(self.recognizer.transcribe, piece, language, hotwords)
+            transcript = await asyncio.to_thread(transcribe, piece, language, hotwords)
         except Exception:
             self._billed_pcm = self._pending_pcm
             self._cached_words = self._pending_words
@@ -870,6 +885,9 @@ class SessionPipeline:
         if cached is None:
             return transcript
         shifted = [Word(word.text, word.start + offset, word.end + offset) for word in transcript.words]
+        # Google gives no word times while phrase hints are on, so the re-heard
+        # stretch can repeat the last words already kept. Drop that repeat.
+        shifted = drop_echo([word.text for word in cached[-ECHO_WORDS:]], shifted)
         self._cached_words = list(cached) + shifted
         return Transcript(self._cached_words)
 
@@ -984,6 +1002,7 @@ class SessionPipeline:
             self.buffer = np.zeros(0, dtype=np.float32)
             self.speech_active = False
             self.silence_run = 0.0
+            self._cut_tail = []
             self.generation += 1
             self.audio_epoch += 1
             self.provisional_gen += 1
@@ -1503,6 +1522,28 @@ def _join_false_periods(text: str) -> str:
 
     text = re.sub(r"\.\s+([A-Z][A-Za-z]+)", join, text)
     return re.sub(r",\s+([A-Z][A-Za-z]+)", join, text)
+
+
+def drop_echo(previous: list[str], words: list, limit: int = ECHO_WORDS) -> list:
+    """Drop leading words that repeat the words that just ended the previous piece.
+
+    "... Mungkin di" followed by "Mungkin di tempat ini" becomes "tempat ini".
+    The longest repeat wins.
+    """
+    if not previous or not words:
+        return words
+    before = [normalise_token(text) for text in previous[-limit:]]
+    after = [normalise_token(word.text) for word in words[: limit + 2]]
+    for size in range(min(len(before), len(after)), 0, -1):
+        if before[-size:] == after[:size] and all(before[-size:]):
+            return words[size:]
+    # A stray word or two can come first, such as the tail of a cut word.
+    # Only a run of three or more words is trusted there.
+    for skip in (1, 2):
+        for size in range(min(len(before), len(after) - skip), 2, -1):
+            if before[-size:] == after[skip : skip + size] and all(before[-size:]):
+                return words[skip + size :]
+    return words
 
 
 def _absolute(words, origin: float):
