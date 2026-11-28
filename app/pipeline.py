@@ -84,8 +84,11 @@ class SessionPipeline:
         self.speaker_language = document["speaker_language"]
         self.doc["translation_language"] = target_language(self.speaker_language, document.get("translation_language"))
         self.buffer = np.zeros(0, dtype=np.float32)
-        self.buffer_origin = 0.0
-        self.session_time = 0.0
+        # A service reopened after a restart carries on from its last line, so
+        # new lines do not start again at 0:00 below later ones.
+        heard_until = max((float(line.get("t1") or 0) for line in document.get("lines") or []), default=0.0)
+        self.session_time = heard_until + 5.0 if heard_until > 0 else 0.0
+        self.buffer_origin = self.session_time
         self.speech_active = False
         self.silence_run = 0.0
         self.agreement = LocalAgreement()

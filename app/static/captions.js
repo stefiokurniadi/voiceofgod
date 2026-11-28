@@ -1,6 +1,34 @@
 window.CaptionView = function (container, options) {
   const fieldOf = options.fieldOf;
   let followLive = true;
+  // Flow: one running text, no timestamps, the words still being heard at the end.
+  const flow = Boolean(options.flow);
+  const PARAGRAPH_GAP = 2.5;
+  const PARAGRAPH_WORDS = 70;
+  if (flow) {
+    container.classList.add("flow");
+    container.addEventListener("click", (event) => {
+      if (event.target.closest("button")) return;
+      const node = event.target.closest("[data-id]");
+      if (!node || !node.classList.contains("final")) return;
+      const picked = node.classList.contains("picked");
+      container.querySelectorAll(".picked").forEach((other) => other.classList.remove("picked"));
+      if (!picked) node.classList.add("picked");
+    });
+  }
+
+  function startsParagraph(node, start) {
+    const previous = node.previousElementSibling;
+    if (!previous || !previous.dataset.id) return false;
+    if (start - (Number(previous.dataset.t1) || 0) >= PARAGRAPH_GAP) return true;
+    if (!/[.?!…]["'”’)]*\s*$/.test(previous.textContent || "")) return false;
+    let words = 0;
+    for (let other = previous; other && other.dataset.id; other = other.previousElementSibling) {
+      words += (other.querySelector(".line-text")?.textContent || "").split(/\s+/).filter(Boolean).length;
+      if (other.classList.contains("paragraph")) break;
+    }
+    return words >= PARAGRAPH_WORDS;
+  }
   const jump = options.jumpButton || null;
 
   function showGrowing(line) {
@@ -46,7 +74,7 @@ window.CaptionView = function (container, options) {
   }
 
   function ensureTime(node, line) {
-    if (!options.showTime) return;
+    if (!options.showTime || flow) return;
     let time = node.querySelector(":scope > .line-time");
     if (!time) {
       time = document.createElement("time");
@@ -100,13 +128,15 @@ window.CaptionView = function (container, options) {
         return;
       }
     }
+    let created = false;
     if (!node) {
       node = document.createElement("p");
       node.dataset.id = line.id;
+      created = true;
       // A finished line can arrive after the next grey line is on screen
-      // (translation takes a moment). Place it by when it was spoken.
+      // (translation takes a moment). Place it before that grey line.
       const start = Number(line.t0) || 0;
-      const later = [...container.querySelectorAll(":scope > [data-id]")]
+      const later = [...container.querySelectorAll(":scope > .provisional[data-id]")]
         .find((other) => Number(other.dataset.t0) > start);
       const pad = container.querySelector(":scope > .scroll-pad");
       if (later) container.insertBefore(node, later);
@@ -114,6 +144,7 @@ window.CaptionView = function (container, options) {
       else container.appendChild(node);
     }
     node.dataset.t0 = String(Number(line.t0) || 0);
+    node.dataset.t1 = String(Number(line.t1) || 0);
     const body = ensureBody(node);
     if (dictating(line)) renderDictation(body, text, Number(line.settled) || 0);
     else {
@@ -122,8 +153,17 @@ window.CaptionView = function (container, options) {
     }
     ensureTime(node, line);
     node.dataset.state = line.state;
+    const paragraph = node.classList.contains("paragraph") || (flow && created && startsParagraph(node, Number(line.t0) || 0));
+    const picked = node.classList.contains("picked");
     node.className = line.state === "final" ? "final" : "provisional";
+    node.classList.toggle("paragraph", paragraph);
+    node.classList.toggle("picked", picked && line.state === "final");
     node.classList.toggle("hidden-line", Boolean(line.hidden));
+    // A late line slotted in before the grey line changes where that one starts.
+    const next = node.nextElementSibling;
+    if (flow && line.state === "final" && next && next.dataset.id) {
+      next.classList.toggle("paragraph", startsParagraph(next, Number(next.dataset.t0) || 0));
+    }
     if (options.decorate) options.decorate(node, line);
     markLive();
   }

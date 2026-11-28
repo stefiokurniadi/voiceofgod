@@ -356,20 +356,18 @@
     let rtmpLevels = [];
     let youtubeDrag = false;
 
+    // Both columns read as one running text. Tap a sentence to hide it.
     const originalView = CaptionView(document.querySelector("#original"), {
       fieldOf: () => "full_original",
       decorate: decorate,
       keepHidden: true,
       dictate: () => true,
-      showTime: true,
-      centerLive: true
+      flow: true
     });
     const translationView = CaptionView(document.querySelector("#translation"), {
       fieldOf: () => "full_translation",
       keepHidden: true,
-      finalsOnly: true,
-      showTime: true,
-      centerLive: true
+      flow: true
     });
 
     for (const tab of document.querySelectorAll("[role=tab]")) {

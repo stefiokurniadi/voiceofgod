@@ -904,6 +904,7 @@ main.captions p:hover .line-tools, .line-tools:focus-within { opacity: 1; }
 }
 .captions p.hidden-line { opacity: 0.42; text-decoration: line-through; }
 
+
 /* Listener */
 
 body.listener { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
@@ -1064,3 +1065,38 @@ body.overlay main.captions:empty::before { content: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Flow: captions read as one running text. Each line is a run inside it. */
+main.captions.flow p,
+body.operator .columns main.captions.flow p,
+body.listener main.captions.flow p {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  opacity: 1;
+  white-space: normal;
+}
+main.captions.flow p::before { content: " "; }
+main.captions.flow p.paragraph::before {
+  content: "";
+  display: block;
+  height: 0.9em;
+}
+main.captions.flow > p:first-of-type::before { content: none; }
+main.captions.flow p.final { color: var(--ink-2); transition: color 0.4s ease; }
+main.captions.flow p.final.live,
+main.captions.flow p.final:has(+ .provisional),
+main.captions.flow p.final:has(+ .final.live) { color: var(--ink); }
+main.captions.flow p.provisional { color: var(--ink-2); }
+main.captions.flow p.provisional .settled { color: var(--ink); }
+main.captions.flow .line-tools { display: none; opacity: 1; }
+main.captions.flow p.picked .line-tools { display: inline-flex; }
+main.captions.flow p.picked { background: var(--surface-2); border-radius: 6px; }
+main.captions.flow p.final { cursor: default; }
+body.operator main.captions.flow p.final { cursor: pointer; }
+body.operator #translation.flow p.final.live { background: none; box-shadow: none; padding: 0; border-radius: 0; }
+body.listener main.captions.flow p.final { opacity: 1; }
+body.operator .columns main.captions.flow p.final:has(+ .provisional),
+body.operator .columns main.captions.flow p.final:has(+ .final.live) { color: var(--ink); }

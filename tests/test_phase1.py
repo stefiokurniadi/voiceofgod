@@ -780,3 +780,14 @@ def test_a_line_cut_at_the_hold_limit_is_not_repeated_by_the_next_line():
     action = pipe._detach_buffer()
     assert action["cut_tail"][-2:] == ["three", "four"]
     assert pipe._cut_tail == []
+
+
+@pytest.mark.asyncio
+async def test_a_reopened_service_keeps_counting_from_its_last_line():
+    earlier = document()
+    earlier["lines"] = [{"id": "L00001", "state": "final", "original": "Hello.", "translation": "Halo.", "t0": 100.0, "t1": 112.4}]
+    earlier["line_counter"] = 1
+    pipe = SessionPipeline(earlier, MemoryRepository(), ScriptedRecognizer(["Grace", "is", "here."]), GlossaryTranslator(), Glossary.load(GLOSSARY_PATH), FAST)
+    await speak(pipe)
+    later = [line for line in pipe.doc["lines"] if line["id"] != "L00001"]
+    assert later and later[0]["t0"] >= 112.4
