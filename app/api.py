@@ -379,6 +379,70 @@ async def admin_youtube_seek(request: Request):
     return await _seek_youtube(request, pipeline.doc["id"], body)
 
 
+def _eval_job(app) -> dict:
+    job = getattr(app.state, "eval_job", None)
+    if job is None:
+        job = {"status": "idle", "progress": "", "report": None, "error": None}
+        app.state.eval_job = job
+    return job
+
+
+def _eval_payload(job: dict) -> dict:
+    return {
+        "status": job.get("status") or "idle",
+        "progress": job.get("progress") or "",
+        "error": job.get("error") or "",
+        "report": job.get("report"),
+    }
+
+
+@router.get("/api/admin/eval")
+async def admin_eval_status(request: Request):
+    await _require_admin(request)
+    return _eval_payload(_eval_job(request.app))
+
+
+@router.post("/api/admin/eval")
+async def admin_eval_start(request: Request):
+    await _require_admin(request)
+    job = _eval_job(request.app)
+    if job.get("status") == "running":
+        raise HTTPException(409, "An evaluation is already running.")
+    job["status"] = "running"
+    job["progress"] = "Starting"
+    job["error"] = ""
+    job["report"] = None
+
+    async def execute(app) -> None:
+        from app.glossary import Glossary
+        from app.paths import GLOSSARY_PATH
+        from eval.runner import run_evaluation
+
+        current = _eval_job(app)
+        try:
+            glossary = app.state.director.glossary if getattr(app.state, "director", None) else Glossary.load(GLOSSARY_PATH)
+            config = app.state.director.pipeline_config if getattr(app.state, "director", None) else None
+            report = await run_evaluation(
+                recognizer=app.state.recognizer,
+                translator=app.state.translator,
+                glossary=glossary,
+                config=config,
+                pace=True,
+                progress=lambda message: current.__setitem__("progress", message),
+            )
+            current["report"] = report
+            current["status"] = "done"
+            current["progress"] = ""
+        except Exception:
+            logger.exception("evaluation failed")
+            current["status"] = "error"
+            current["error"] = "The evaluation failed before it could finish."
+            current["progress"] = ""
+
+    job["task"] = asyncio.create_task(execute(request.app))
+    return _eval_payload(job)
+
+
 @router.get("/api/admin/users")
 async def admin_users(request: Request):
     await _require_admin(request)

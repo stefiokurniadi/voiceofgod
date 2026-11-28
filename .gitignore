@@ -11,5 +11,6 @@ google-login.json
 data/
 .models/
 eval/results/
+eval/sermons/
 *.sermon.wav
 .DS_Store

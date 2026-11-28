@@ -1,6 +1,8 @@
-# MediaMTX reads RTMP_AUTH_URL from the environment. Docker Compose sets it
-# to the API container. On a laptop, point it at this machine:
-#   RTMP_AUTH_URL=http://127.0.0.1:8080/internal/rtmp-auth/<RTMP_AUTH_SECRET>
+# MediaMTX 1.13 does not expand variables in this file. Compose overrides
+# both addresses with MTX_AUTHHTTPADDRESS and MTX_EXTERNALAUTHENTICATIONURL.
+# The placeholder below only lets the process start; it is not the live hook.
+# On a laptop, set those two variables to:
+#   http://127.0.0.1:8080/internal/rtmp-auth/<RTMP_AUTH_SECRET>
 logLevel: warn
 rtmp: true
 rtmpAddress: :1935
@@ -12,7 +14,8 @@ api: false
 metrics: false
 pprof: false
 authMethod: http
-authHTTPAddress: ${RTMP_AUTH_URL}
+authHTTPAddress: http://127.0.0.1:8080/internal/rtmp-auth/disabled
+externalAuthenticationURL: http://127.0.0.1:8080/internal/rtmp-auth/disabled
 paths:
   all:
     source: publisher

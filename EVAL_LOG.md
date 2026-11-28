@@ -1,8 +1,10 @@
 # Eval log
 
-Speech clips are listed in `eval/fixtures/manifest.json` and are blocked until real sermon recordings exist. Do not treat a blocked clip as a score.
+Speech word error rate is the headline. A sermon clip is scored only when both `eval/sermons/<id>.sermon.wav` and `eval/sermons/<id>.json` are on disk. Copy the shape from `eval/fixtures/sermon.example.json`. That sermons folder is gitignored, and so is `*.sermon.wav`. A missing wav, a missing reference, or an empty reference is blocked. Do not treat a blocked clip as a score.
 
-chrF is reported only when a clip has both a reference translation and a hypothesis. Silence and tone have neither, so chrF is not applicable. WER against an empty reference is 0 when the pipeline also produced no words, and 1 when it invented some.
+The fake recognizer does not publish a word error rate. chrF is the translation score, and it is withheld when the translator is the development stand-in. Caption speed is the wall-clock time from the last voiced sample to the finalized translation on sermon clips that were actually scored. The targets are 3 seconds at p50 and 5 seconds at p95. Silence and music are not part of that sample.
+
+`python -m eval.harness --log` appends a summary here. The summary includes a word error rate only when speech was scored. It does not copy the transcript.
 
 ## 2026-10-18 — harness, synthetic clips, fake recognizer
 

@@ -982,6 +982,34 @@ body.listener main.captions:empty::before {
   box-shadow: var(--shadow);
 }
 
+/* Evaluation */
+
+.eval-note { margin: 0 0 1.25rem; }
+.eval-note code { font-family: var(--mono); font-size: 0.86em; }
+.eval-scores { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem; }
+.eval-score {
+  min-width: 8.5rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.eval-score strong {
+  display: block;
+  font-size: 1.55rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+.eval-score span { display: block; margin-top: 0.15rem; color: var(--ink-2); font-size: 0.86rem; }
+.eval-score small { display: block; margin-top: 0.2rem; color: var(--ink-3); font-size: 0.78rem; }
+.eval-clips { display: grid; gap: 0.75rem; }
+.eval-clip {
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.eval-clip h3 { margin: 0 0 0.35rem; font-size: 0.95rem; }
+.eval-clip p { margin: 0.2rem 0 0; color: var(--ink-2); font-size: 0.9rem; }
+
 /* Overlay */
 
 html:has(body.overlay) { background: transparent; color-scheme: normal; overflow: hidden; }

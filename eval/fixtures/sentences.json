@@ -1,0 +1,135 @@
+{
+  "cases": [
+    {
+      "id": "en-glossary",
+      "language": "en",
+      "tags": ["glossary", "english"],
+      "turns": [
+        {
+          "text": "The Holy Spirit gives grace to the congregation.",
+          "speech_seconds": 4,
+          "reference_translation": "Roh Kudus memberi anugerah kepada jemaat."
+        }
+      ]
+    },
+    {
+      "id": "en-grace",
+      "language": "en",
+      "tags": ["name-collision", "glossary", "english"],
+      "do_not_translate": ["Grace Church"],
+      "turns": [
+        {
+          "text": "Grace Church is full of grace.",
+          "speech_seconds": 4,
+          "reference_translation": "Grace Church penuh dengan anugerah."
+        }
+      ]
+    },
+    {
+      "id": "en-fast",
+      "language": "en",
+      "tags": ["fast", "english"],
+      "turns": [
+        {
+          "text": "Good morning church.",
+          "speech_seconds": 1.5,
+          "reference_translation": "Selamat pagi, jemaat."
+        }
+      ]
+    },
+    {
+      "id": "en-runon",
+      "language": "en",
+      "tags": ["run-on", "english"],
+      "turns": [
+        {
+          "text": "I want to keep speaking without a pause so the room still receives the sentence about faith and the cross and salvation before I stop.",
+          "speech_seconds": 9,
+          "reference_translation": "Saya ingin terus berbicara tanpa jeda supaya ruangan tetap menerima kalimat tentang iman dan salib dan keselamatan sebelum saya berhenti."
+        }
+      ]
+    },
+    {
+      "id": "en-correction",
+      "language": "en",
+      "tags": ["self-correction", "english"],
+      "turns": [
+        {
+          "text": "We are saved by works.",
+          "speech_seconds": 2.5,
+          "reference_translation": "Kita diselamatkan oleh perbuatan."
+        },
+        {
+          "text": "I mean we are saved by faith.",
+          "speech_seconds": 3,
+          "reference_translation": "Maksud saya, kita diselamatkan oleh iman."
+        }
+      ]
+    },
+    {
+      "id": "en-verse",
+      "language": "en",
+      "tags": ["verse", "english"],
+      "turns": [
+        {
+          "text": "Please turn to John 3:16 with me.",
+          "speech_seconds": 3,
+          "reference_translation": "Silakan membuka Yohanes 3:16 bersama saya."
+        }
+      ]
+    },
+    {
+      "id": "en-reading",
+      "language": "en",
+      "tags": ["verse-reading", "english"],
+      "expect": "suppressed",
+      "turns": [
+        {
+          "text": "John 3:16 one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty.",
+          "speech_seconds": 6
+        }
+      ]
+    },
+    {
+      "id": "id-glossary",
+      "language": "id",
+      "tags": ["glossary", "indonesian"],
+      "turns": [
+        {
+          "text": "Roh Kudus memberi anugerah kepada jemaat.",
+          "speech_seconds": 4,
+          "reference_translation": "The Holy Spirit gives grace to the congregation."
+        }
+      ]
+    },
+    {
+      "id": "id-codeswitch",
+      "language": "id",
+      "tags": ["code-switch", "indonesian"],
+      "turns": [
+        {
+          "text": "Hari ini kita berbicara about grace and faith.",
+          "speech_seconds": 4,
+          "reference_translation": "Today we are talking about grace and faith."
+        }
+      ]
+    },
+    {
+      "id": "id-correction",
+      "language": "id",
+      "tags": ["self-correction", "indonesian"],
+      "turns": [
+        {
+          "text": "Kita diselamatkan oleh perbuatan.",
+          "speech_seconds": 2.5,
+          "reference_translation": "We are saved by works."
+        },
+        {
+          "text": "Maksud saya, kita diselamatkan oleh iman.",
+          "speech_seconds": 3,
+          "reference_translation": "I mean we are saved by faith."
+        }
+      ]
+    }
+  ]
+}

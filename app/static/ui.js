@@ -86,6 +86,7 @@
     const links = [["services", "/", "Services"], ["settings", "/settings", "Settings"]];
     if (me.role === "admin") {
       links.push(["users", "/admin", "Users"]);
+      links.push(["evaluation", "/eval", "Evaluation"]);
       links.push(["simulation", "/simulation", "Simulation"]);
     }
     const signOut = el("button", { class: "btn btn-ghost btn-sm", type: "button" }, "Sign out");

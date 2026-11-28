@@ -2,70 +2,61 @@
   "clips": [
     {
       "id": "silence-5s",
+      "kind": "behavior",
       "audio": "silence-5s.wav",
       "language": "en",
-      "reference_transcript": "",
-      "reference_translation": "",
       "tags": ["silence"],
       "expect": "empty"
     },
     {
       "id": "tone-music",
+      "kind": "behavior",
       "audio": "tone-music.wav",
       "language": "en",
-      "reference_transcript": "",
-      "reference_translation": "",
       "tags": ["music", "singing"],
       "expect": "empty-or-worship"
     },
     {
       "id": "pending-en-fast",
-      "audio": null,
+      "kind": "sermon",
       "language": "en",
-      "tags": ["speech", "fast", "english"],
-      "expect": "pending"
+      "tags": ["speech", "fast", "english"]
     },
     {
       "id": "pending-en-runon",
-      "audio": null,
+      "kind": "sermon",
       "language": "en",
-      "tags": ["speech", "run-on", "english"],
-      "expect": "pending"
+      "tags": ["speech", "run-on", "english"]
     },
     {
       "id": "pending-en-correction",
-      "audio": null,
+      "kind": "sermon",
       "language": "en",
-      "tags": ["speech", "self-correction", "english"],
-      "expect": "pending"
+      "tags": ["speech", "self-correction", "english"]
     },
     {
       "id": "pending-en-verse",
-      "audio": null,
+      "kind": "sermon",
       "language": "en",
-      "tags": ["speech", "verse-reading", "english"],
-      "expect": "pending"
+      "tags": ["speech", "verse-reading", "english"]
     },
     {
       "id": "pending-id-glossary",
-      "audio": null,
+      "kind": "sermon",
       "language": "id",
-      "tags": ["speech", "glossary", "indonesian"],
-      "expect": "pending"
+      "tags": ["speech", "glossary", "indonesian"]
     },
     {
       "id": "pending-name-grace",
-      "audio": null,
+      "kind": "sermon",
       "language": "en",
-      "tags": ["speech", "name-collision", "glossary"],
-      "expect": "pending"
+      "tags": ["speech", "name-collision", "glossary"]
     },
     {
       "id": "pending-codeswitch",
-      "audio": null,
+      "kind": "sermon",
       "language": "id",
-      "tags": ["speech", "code-switch", "indonesian"],
-      "expect": "pending"
+      "tags": ["speech", "code-switch", "indonesian"]
     }
   ]
 }

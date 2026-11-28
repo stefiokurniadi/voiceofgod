@@ -89,7 +89,11 @@ The overlay at `/v/{session}` stays available for a ProPresenter web layer or a 
 .venv\Scripts\python -m eval.harness --engine fake
 ```
 
-`--engine whisper` runs the real recognizer and downloads the model. Speech clips in `eval/fixtures/manifest.json` stay blocked until real sermon recordings are added. Do not commit those recordings.
+An admin can also open `/eval`. Do not start a run during a live service. It uses the same recognizer and translator.
+
+Speech word error rate is the headline. For each id in `eval/fixtures/manifest.json`, add `eval/sermons/<id>.sermon.wav` and `eval/sermons/<id>.json`. The json shape is `eval/fixtures/sermon.example.json`. That folder is gitignored. A clip with no wav or no reference stays blocked and is not a score. `--engine configured` uses the recognizer a service would use. `--engine whisper`, `--engine google`, and `--engine soniox` select one when it is configured. `--engine fake` checks silence and a tone only and does not publish a word error rate.
+
+Caption speed is the time from the last voiced sample to the finalized translation on those sermon clips. The targets are 3 seconds at p50 and 5 seconds at p95. `--log` appends a summary to `EVAL_LOG.md` without the transcript. `--no-pace` feeds audio immediately, so that speed number is not the live target.
 
 ## Operator notes
 

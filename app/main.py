@@ -186,6 +186,7 @@ def create_app(
     app.state.speakers = speakers
     app.state.database = database
     app.state.accounts = accounts
+    app.state.eval_job = {"status": "idle", "progress": "", "report": None, "error": None}
     app.state.director = Director(
         settings,
         repository,
@@ -269,6 +270,15 @@ def create_app(
         if user["role"] != "admin":
             return RedirectResponse("/", status_code=303)
         return FileResponse(STATIC_DIR / "simulation.html")
+
+    @app.get("/eval")
+    async def eval_page(request: Request):
+        user = await _page_user(request)
+        if user is None:
+            return RedirectResponse("/login", status_code=303)
+        if user["role"] != "admin":
+            return RedirectResponse("/", status_code=303)
+        return FileResponse(STATIC_DIR / "eval.html")
 
     @app.get("/o/{session_id}")
     async def operator_page(session_id: str, request: Request):

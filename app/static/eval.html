@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0b0b0d">
+  <title>Evaluation · voiceofgod</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar" id="topbar"></header>
+  <main class="page">
+    <div class="page-head">
+      <div>
+        <h1>Evaluation</h1>
+        <p>Speech word error rate is the score that counts. Caption speed and translation follow it.</p>
+      </div>
+      <button class="btn btn-primary btn-lg" type="button" id="run">Run evaluation</button>
+    </div>
+    <p class="hint eval-note">This uses the same recognizer and translator as a live service. Do not start it during a service. Clips play in real time. Put each sermon in <code>eval/sermons</code> as <code>&lt;id&gt;.sermon.wav</code> and <code>&lt;id&gt;.json</code>. Those files stay off git.</p>
+    <p class="alert" id="alert" role="alert" hidden></p>
+    <p class="hint" id="progress" hidden></p>
+    <div id="report"></div>
+  </main>
+  <script src="/static/ui.js"></script>
+  <script>
+    const { el } = UI;
+    const runButton = document.querySelector("#run");
+    const alertBox = document.querySelector("#alert");
+    const progress = document.querySelector("#progress");
+    const report = document.querySelector("#report");
+    let timer = null;
+
+    function showAlert(message) {
+      alertBox.hidden = !message;
+      alertBox.textContent = message || "";
+    }
+
+    function showProgress(message) {
+      progress.hidden = !message;
+      progress.textContent = message || "";
+    }
+
+    function number(value, digits) {
+      if (value === null || value === undefined || value === "") return "—";
+      return Number(value).toFixed(digits);
+    }
+
+    function seconds(value) {
+      if (value === null || value === undefined) return "—";
+      return `${(Number(value) / 1000).toFixed(2)} s`;
+    }
+
+    function score(label, value, hint) {
+      return el("div", { class: "eval-score" },
+        el("strong", {}, value),
+        el("span", {}, label),
+        hint ? el("small", {}, hint) : null
+      );
+    }
+
+    function clipLine(clip) {
+      const bits = [clip.status];
+      if (clip.reason) bits.push(clip.reason);
+      if (clip.wer !== undefined && clip.wer !== null) bits.push(`WER ${number(clip.wer, 3)}`);
+      const body = [el("p", {}, bits.join(". "))];
+      if (clip.reference) body.push(el("p", {}, "Reference: " + clip.reference));
+      if (clip.hypothesis) body.push(el("p", {}, "Heard: " + clip.hypothesis));
+      return el("div", { class: "eval-clip" }, el("h3", {}, clip.id), ...body);
+    }
+
+    function render(state) {
+      report.replaceChildren();
+      const data = state.report;
+      if (!data) return;
+      const speech = data.speech || {};
+      const speed = data.speed || {};
+      const translation = data.translation || {};
+      const speechScores = speech.scored
+        ? el("div", { class: "eval-scores" },
+            score("Word error rate", number(speech.wer, 3), "Lower is better."),
+            score("English", number(speech.by_language && speech.by_language.en, 3)),
+            score("Bahasa Indonesia", number(speech.by_language && speech.by_language.id, 3)),
+            score("Code-switch", number(speech.code_switch, 3))
+          )
+        : el("p", {}, "Speech was not scored. A clip needs a wav and a reference transcript, and the recognizer has to be the one a service uses.");
+      report.append(el("section", { class: "card" },
+        el("div", { class: "card-head" },
+          el("h2", {}, "Speech"),
+          el("p", {}, speech.engine || "Recognizer")
+        ),
+        el("div", { class: "card-body" },
+          speechScores,
+          el("div", { class: "eval-clips" }, ...(speech.clips || []).map(clipLine))
+        )
+      ));
+      const speedText = !speed.scored
+        ? "Caption speed was not scored. It is measured on sermon clips after speech is scored."
+        : speed.paced === false
+          ? "Audio was not played in real time, so this is not the live target."
+          : (speed.pass
+            ? "Passed the 3 second and 5 second targets."
+            : "Missed the 3 second or 5 second target.");
+      report.append(el("section", { class: "card" },
+        el("div", { class: "card-head" },
+          el("h2", {}, "Speed"),
+          el("p", {}, speedText)
+        ),
+        el("div", { class: "card-body" },
+          el("div", { class: "eval-scores" },
+            score("p50", seconds(speed.p50_ms), "Target 3.00 s"),
+            score("p95", seconds(speed.p95_ms), "Target 5.00 s")
+          )
+        )
+      ));
+      const translationText = translation.scored
+        ? "Higher is better."
+        : `Translation was not scored (${translation.engine || "translator"}).`;
+      report.append(el("section", { class: "card" },
+        el("div", { class: "card-head" },
+          el("h2", {}, "Translation"),
+          el("p", {}, translation.engine || "")
+        ),
+        el("div", { class: "card-body" },
+          translation.scored
+            ? el("div", { class: "eval-scores" }, score("chrF", number(translation.chrf, 3), translationText))
+            : el("p", {}, translationText),
+          el("div", { class: "eval-clips" }, ...(translation.cases || []).map((item) => {
+            const bits = [item.status];
+            if (item.chrf !== undefined && item.chrf !== null) bits.push(`chrF ${number(item.chrf, 3)}`);
+            if (item.reason) bits.push(item.reason);
+            return el("div", { class: "eval-clip" },
+              el("h3", {}, item.id),
+              el("p", {}, bits.join(". ")),
+              item.hypothesis ? el("p", {}, "Caption: " + item.hypothesis) : null
+            );
+          }))
+        )
+      ));
+    }
+
+    async function refresh() {
+      const state = await UI.api("/api/admin/eval");
+      const running = state.status === "running";
+      runButton.disabled = running;
+      showProgress(running ? (state.progress || "Running") : "");
+      showAlert(state.status === "error" ? (state.error || "The evaluation failed.") : "");
+      render(state);
+      if (running && !timer) timer = setInterval(() => refresh().catch((err) => showAlert(err.message)), 1000);
+      if (!running && timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    }
+
+    runButton.addEventListener("click", async () => {
+      showAlert("");
+      UI.busy(runButton, true, "Starting");
+      try {
+        await UI.api("/api/admin/eval", { method: "POST", fallback: "Could not start the evaluation." });
+        await refresh();
+      } catch (err) {
+        showAlert(err.message);
+      } finally {
+        UI.busy(runButton, false);
+        if (timer) runButton.disabled = true;
+      }
+    });
+
+    UI.session({ church: false }).then(async (profile) => {
+      if (profile.role !== "admin") {
+        location.replace("/");
+        return;
+      }
+      UI.header(profile, "evaluation");
+      await refresh();
+    }).catch((err) => showAlert(err.message));
+  </script>
+</body>
+</html>

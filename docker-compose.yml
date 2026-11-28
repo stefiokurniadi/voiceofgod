@@ -50,7 +50,11 @@ services:
     restart: unless-stopped
     command: ["/mediamtx.yml"]
     environment:
+      # MediaMTX 1.13 does not expand ${RTMP_AUTH_URL} inside mediamtx.yml.
+      # It reads these names instead, and the deprecated key must stay a real URL.
       RTMP_AUTH_URL: http://api:8080/internal/rtmp-auth/${RTMP_AUTH_SECRET:-disabled}
+      MTX_AUTHHTTPADDRESS: http://api:8080/internal/rtmp-auth/${RTMP_AUTH_SECRET:-disabled}
+      MTX_EXTERNALAUTHENTICATIONURL: http://api:8080/internal/rtmp-auth/${RTMP_AUTH_SECRET:-disabled}
     ports:
       - "1935:1935"
     volumes:
