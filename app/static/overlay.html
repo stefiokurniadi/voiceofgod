@@ -59,7 +59,9 @@
           socket.close();
           return;
         }
-        banner.textContent = event.status === "ended" ? "This session has ended." : (event.banner || "");
+        // This page is projected to the room. Operator banners ("No audio from the
+        // operator microphone", "Waiting for OBS.") and status text stay off it.
+        banner.textContent = "";
         if (event.type === "snapshot") { view.applySnapshot(event); return; }
         if (event.type === "resume") { view.applyResume(event.lines, event.provisional); return; }
         view.applyEvent(event);

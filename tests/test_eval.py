@@ -327,3 +327,19 @@ async def test_only_an_admin_can_read_the_evaluation():
         app.state.eval_job["status"] = "running"
         conflict = await admin.post("/api/admin/eval")
         assert conflict.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_an_evaluation_waits_until_no_service_is_live():
+    app = await make_app(["Hello"])
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as admin:
+        await sign_in(admin)
+        created = await admin.post("/api/sessions", json={"speaker_language": "en", "name": "Sunday"})
+        assert created.status_code == 200, created.text
+        started = await admin.post(f"/api/sessions/{created.json()['id']}/start")
+        assert started.status_code == 200, started.text
+        refused = await admin.post("/api/admin/eval")
+        assert refused.status_code == 409
+        assert "live" in refused.json()["detail"]
+        assert app.state.eval_job["status"] != "running"
+        await app.state.director.shutdown()

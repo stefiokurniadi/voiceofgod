@@ -408,6 +408,9 @@ async def admin_eval_start(request: Request):
     job = _eval_job(request.app)
     if job.get("status") == "running":
         raise HTTPException(409, "An evaluation is already running.")
+    # It shares the recognizer and translator with live services.
+    if request.app.state.director.live_count() > 0:
+        raise HTTPException(409, "A service is live. Run the evaluation after it ends.")
     job["status"] = "running"
     job["progress"] = "Starting"
     job["error"] = ""

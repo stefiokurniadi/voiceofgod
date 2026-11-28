@@ -1233,3 +1233,28 @@ body.operator #original p.provisional.settling .line-text::after { content: none
   .topbar .nav::-webkit-scrollbar { display: none; }
   .topbar .nav a { white-space: nowrap; flex: none; }
 }
+
+/* Users on a phone: each person is a small card, so every action is in reach. */
+@media (max-width: 640px) {
+  .users-table thead { display: none; }
+  .users-table, .users-table tbody { display: block; }
+  .users-table tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-areas: "user status" "role church" "actions actions";
+    gap: 0.45rem 0.75rem;
+    padding: 0.9rem 1rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .users-table tr:last-child { border-bottom: 0; }
+  .users-table td { display: block; padding: 0; border: 0; }
+  .users-table td:nth-child(1) { grid-area: user; }
+  .users-table td:nth-child(2) { grid-area: role; color: var(--ink-2); font-size: 0.85rem; }
+  .users-table td:nth-child(3) { display: block; grid-area: church; color: var(--ink-2); font-size: 0.85rem; text-align: right; }
+  .users-table td:nth-child(4) { grid-area: status; justify-self: end; }
+  .users-table td.actions { grid-area: actions; text-align: left; white-space: normal; }
+  .users-table td[colspan] { grid-column: 1 / -1; }
+}
+
+.danger-zone { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.danger-zone h3 { color: var(--live); }
