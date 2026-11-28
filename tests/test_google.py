@@ -232,9 +232,11 @@ async def test_growing_audio_is_sent_once():
     opening = await pipe._recognize(first, "en", None)
     grown = await pipe._recognize(second, "en", None)
     skipped = await pipe._recognize(np.concatenate([second, np.full(800, 0.1, dtype=np.float32)]), "en", None)
-    assert recognizer.lengths == [16000, 16000]
+    # The second call hears again from the word gap at 0.4s, so the new second
+    # has context: 0.6s already heard plus 1.0s new. Words before the gap are kept.
+    assert recognizer.lengths == [16000, 25600]
     assert opening.words[0].start == pytest.approx(0.0)
-    assert grown.words[-1].start == pytest.approx(1.0)
+    assert [word.start for word in grown.words] == [pytest.approx(0.0), pytest.approx(0.4)]
     assert skipped.words == grown.words
     whole = await pipe._recognize(second, "en", None, whole=True)
     assert recognizer.lengths[-1] == 32000
@@ -411,3 +413,25 @@ async def test_settings_require_a_login():
     assert denied.status_code == 401
     assert allowed.status_code == 200
     assert allowed.json()["tts_enabled"] is True
+
+
+def test_a_refused_chirp_login_is_not_retried_for_every_clip():
+    import httpx as _httpx
+
+    calls = {"v2": 0, "v1": 0}
+
+    def handler(request):
+        if "/v2/" in str(request.url):
+            calls["v2"] += 1
+            return _httpx.Response(403, json={"error": {"message": "denied"}})
+        calls["v1"] += 1
+        return _httpx.Response(200, json={"results": [{"alternatives": [{"transcript": "hello church"}]}]})
+
+    recognizer = GoogleRecognizer(
+        "key", "project", client=_httpx.Client(transport=_httpx.MockTransport(handler)), token_provider=lambda: "token"
+    )
+    audio = np.full(16000, 0.1, dtype=np.float32)
+    for _ in range(3):
+        words = recognizer.transcribe(audio, "en").words
+        assert [word.text for word in words] == ["hello", "church"]
+    assert calls == {"v2": 1, "v1": 3}

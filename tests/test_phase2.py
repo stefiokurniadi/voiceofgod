@@ -73,7 +73,7 @@ def test_listeners_hear_the_sentence_grow_and_read_the_finished_translation():
         "listener",
     )
     assert growing["original"] == "Hello church"
-    assert growing["translation"] == ""
+    assert growing["translation"] == "Halo jemaat"
     assert growing["settled"] == 1
     finished = project_line({**growing, "state": "final", "translation": "Halo jemaat"}, "listener")
     assert finished["translation"] == "Halo jemaat"

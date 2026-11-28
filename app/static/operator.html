@@ -815,10 +815,36 @@
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
       });
-      audioContext = new AudioContext();
+      // Ask the browser to run at 16 kHz so it resamples the microphone with a
+      // proper filter. Some browsers refuse a microphone on a context at a
+      // different rate; then fall back to the device rate.
+      let source;
+      try {
+        audioContext = new AudioContext({ sampleRate: 16000 });
+        source = audioContext.createMediaStreamSource(stream);
+      } catch (err) {
+        if (audioContext) audioContext.close().catch(() => {});
+        audioContext = new AudioContext();
+        source = audioContext.createMediaStreamSource(stream);
+      }
       await audioContext.audioWorklet.addModule("/static/worklet.js");
-      const source = audioContext.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(audioContext, "pcm-capture");
+      // At a higher rate the worklet keeps one sample in three. Cut everything
+      // above 7 kHz first so those dropped frequencies do not fold into speech.
+      let capture = node;
+      if (audioContext.sampleRate > 16000) {
+        const low = audioContext.createBiquadFilter();
+        low.type = "lowpass";
+        low.frequency.value = 7000;
+        low.Q.value = 0.54;
+        const lower = audioContext.createBiquadFilter();
+        lower.type = "lowpass";
+        lower.frequency.value = 7000;
+        lower.Q.value = 1.31;
+        low.connect(lower);
+        lower.connect(node);
+        capture = low;
+      }
       const mute = audioContext.createGain();
       mute.gain.value = 0;
       boostGain = audioContext.createGain();
@@ -829,7 +855,7 @@
         if (socket && socket.readyState === WebSocket.OPEN) socket.send(event.data);
       };
       source.connect(boostGain);
-      boostGain.connect(node);
+      boostGain.connect(capture);
       boostGain.connect(analyser);
       node.connect(mute);
       mute.connect(audioContext.destination);

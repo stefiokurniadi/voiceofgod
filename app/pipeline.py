@@ -8,6 +8,8 @@ An earlier line stays as it was.
 from __future__ import annotations
 
 import asyncio
+import bisect
+from collections import deque
 import contextlib
 import copy
 from dataclasses import dataclass
@@ -26,6 +28,9 @@ from app.scripture import is_long_reading, looks_like_commentary, primary_citati
 from app.translator import TranslationRequest, interpreter_background, phrase_language, target_language
 
 logger = logging.getLogger(__name__)
+
+# Cloud recognizers paid per clip hear this much already-heard audio again for context.
+REHEAR_SECONDS = 0.6
 
 
 @dataclass
@@ -46,7 +51,15 @@ class PipelineConfig:
     min_decode_seconds: float = 0.2
     capture_stall_seconds: float = 2.0
     lag_ceiling_ms: float = 5000.0
-    sentence_wait_seconds: float = 12.0
+    # An unfinished sentence (no full stop yet) is sent after this much quiet,
+    # or once it has run this long. Indonesian recognition often has no stops.
+    carry_quiet_seconds: float = 1.5
+    sentence_wait_seconds: float = 6.0
+    state_save_seconds: float = 2.0
+    # Translate the grey line at most this often so translation readers are not
+    # left with a blank screen while the preacher talks. 0 turns it off.
+    provisional_translate_seconds: float = 1.5
+    provisional_translate_words: int = 3
 
 
 class SessionPipeline:
@@ -106,6 +119,16 @@ class SessionPipeline:
         self._spoken_text: dict[str, str] = {}
         self._spoken_revision: dict[str, int] = {}
         self._speech_chain: asyncio.Task | None = None
+        # (session_time, monotonic) for each audio chunk, so a word's audio time
+        # can be turned back into the wall-clock moment it was spoken.
+        self._clock: deque[tuple[float, float]] = deque(maxlen=6000)
+        self._grey_task: asyncio.Task | None = None
+        self._saved_at = 0.0
+        self._grey_last_at = 0.0
+        self._grey_done: tuple[str, str] | None = None
+        # A recognizer that can stream (Soniox) keeps one connection open per session.
+        self._stream = None
+        self._stream_key: tuple[str, str | None] | None = None
 
     async def start(self) -> None:
         self.started = True
@@ -119,6 +142,7 @@ class SessionPipeline:
     async def _halt(self) -> None:
         self.started = False
         self._stopped = True
+        stream = self._stream
         if self.watch_task and not self.watch_task.done():
             self.watch_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -133,6 +157,8 @@ class SessionPipeline:
         await self.idle()
         await self._flush_held_sentence()
         await self._clear_provisional()
+        if stream is not None and stream is self._stream:
+            self._close_stream()
 
     async def pause(self) -> None:
         await self._halt()
@@ -156,6 +182,7 @@ class SessionPipeline:
             self._sealed_provisional_ids.clear()
             self._carry = None
             self._carry_flush_pending = False
+            self._close_stream()
         await self._emit("status")
 
     async def set_listener_count(self, count: int) -> None:
@@ -224,7 +251,10 @@ class SessionPipeline:
         action = None
         flush = None
         async with self.lock:
+            chunk_start = self.session_time
             action = self._ingest(samples)
+            self._clock.append((self.session_time, time.monotonic()))
+            self._feed_stream(samples, chunk_start)
             if action is not None and action["type"] == "endpoint":
                 action["ticket"], action["epoch"] = self._take_ticket()
             elif self._quiet_flush_due(action):
@@ -298,6 +328,10 @@ class SessionPipeline:
 
     def _ingest(self, samples: np.ndarray) -> dict | None:
         duration_in = len(samples) / self.config.sample_rate
+        if len(self.buffer) == 0:
+            # Silence between phrases is not buffered. Start the next phrase at
+            # the real session time so word times, gaps, and lag stay true.
+            self.buffer_origin = self.session_time
         self.session_time += duration_in
         voiced = is_voiced(samples, self.config.energy_threshold)
         action = None
@@ -366,7 +400,7 @@ class SessionPipeline:
                     self.dirty = False
                 started = time.monotonic()
                 try:
-                    transcript = await self._recognize(audio, language, hotwords)
+                    transcript = await self._recognize(audio, language, hotwords, origin=origin)
                 except Exception:
                     logger.exception("speech recognition failed for session %s", self.doc["id"])
                     await self._skip_failed_recognition()
@@ -404,6 +438,8 @@ class SessionPipeline:
         if cut:
             chosen = words[:cut]
             self._trim_to(chosen[-1].end)
+            if self._stream is not None:
+                self._stream.mark_taken(chosen[-1].end)
             self.generation += 1
             self.agreement.reset()
             return self._begin_final(chosen, stt_ms)
@@ -434,7 +470,7 @@ class SessionPipeline:
         if carry:
             text = self.glossary.preferred_casing(_join_caption(str(carry["text"]), live))
             line_id = str(carry["id"])
-            translation = ""
+            translation = self._grey_translation(line_id)
             t0 = float(carry["t0"])
             carry_words = len(str(carry["text"]).split())
         else:
@@ -463,6 +499,71 @@ class SessionPipeline:
         self.doc["provisional"] = spoken
         self.provisional_gen += 1
         self.doc.setdefault("metrics", {})["stt_ms"] = round(stt_ms, 1)
+
+    def _grey_translation(self, line_id: str) -> str:
+        current = self.doc.get("provisional")
+        if current and current.get("id") == line_id:
+            return current.get("translation") or ""
+        return ""
+
+    def _maybe_translate_provisional(self) -> None:
+        """Start one grey-line translation when enough has changed. Never waits."""
+        interval = self.config.provisional_translate_seconds
+        if interval <= 0 or not self.started or self.failure_hold:
+            return
+        if self._grey_task is not None and not self._grey_task.done():
+            return
+        if time.monotonic() - self._grey_last_at < interval:
+            return
+        provisional = self.doc.get("provisional")
+        if not provisional or provisional.get("hidden") or provisional.get("suppressed"):
+            return
+        text = " ".join(str(provisional.get("original") or "").split())
+        if len(text.split()) < self.config.provisional_translate_words:
+            return
+        if self._grey_done == (provisional["id"], text):
+            return
+        self._grey_last_at = time.monotonic()
+        task = asyncio.create_task(self._translate_provisional(str(provisional["id"]), text, self.audio_epoch))
+        self._grey_task = task
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _translate_provisional(self, line_id: str, text: str, epoch: int) -> None:
+        caption = self._caption_language()
+        if phrase_language(text) == caption:
+            translation = text
+        else:
+            translate = getattr(self.translator, "translate", None)
+            if translate is None:
+                return
+            request = TranslationRequest(
+                text=text,
+                source_language=self.speaker_language,
+                glossary=self.glossary,
+                context=self._context(),
+                session_context=interpreter_background(self.doc),
+                chosen_language=caption,
+            )
+            try:
+                translation, _missing = await asyncio.wait_for(translate(request), timeout=self.config.translate_timeout_seconds)
+            except Exception:
+                logger.debug("grey line translation failed for session %s", self.doc["id"])
+                return
+        translation = finish_translation(text, translation, _keep_words(self.glossary), target=caption)
+        if not translation:
+            return
+        async with self.lock:
+            if self._stale(epoch):
+                return
+            provisional = self.doc.get("provisional")
+            if not provisional or provisional.get("id") != line_id or provisional.get("hidden"):
+                return
+            provisional["translation"] = translation
+            if not provisional.get("suppressed"):
+                provisional["listener_translation"] = translation
+            self._grey_done = (line_id, text)
+        await self._emit("state")
 
     def _reusable_provisional(self, current) -> bool:
         return bool(
@@ -565,7 +666,7 @@ class SessionPipeline:
             hotwords = self.glossary.hotwords(language)
             started = time.monotonic()
             try:
-                transcript = await self._recognize(audio, language, hotwords, whole=True)
+                transcript = await self._recognize(audio, language, hotwords, whole=True, origin=origin)
             except Exception:
                 logger.exception("speech recognition failed for session %s", self.doc["id"])
                 await self._skip_failed_recognition()
@@ -624,7 +725,9 @@ class SessionPipeline:
         started = time.monotonic()
         banner = None
         try:
-            revise = getattr(self.translator, "revise", None)
+            # Fixing misheard words across languages only helps a mixed sermon.
+            # For plain English or Indonesian it doubles the reply and invites rewrites.
+            revise = getattr(self.translator, "revise", None) if self.speaker_language == "mix" else None
             if revise is not None:
                 corrected, translation, missing = await asyncio.wait_for(
                     revise(request),
@@ -651,7 +754,10 @@ class SessionPipeline:
             line.translation = ""
             line.translate_ms = round((time.monotonic() - started) * 1000, 1)
             banner = "Translation failed for the last line"
-        line.latency_ms = round((time.monotonic() - endpoint_at) * 1000, 1)
+        spoken_at = self._wall_at(line.t1)
+        if spoken_at is None or spoken_at > endpoint_at:
+            spoken_at = endpoint_at
+        line.latency_ms = round((time.monotonic() - spoken_at) * 1000, 1)
         line.stt_ms = round(stt_ms, 1)
         async with self.lock:
             if self._stale(epoch):
@@ -685,7 +791,69 @@ class SessionPipeline:
         await self._emit("line", stored)
         self._enqueue_speech(line.id, spoken, epoch)
 
-    async def _recognize(self, audio: np.ndarray, language: str, hotwords: str | None, whole: bool = False) -> Transcript:
+    def _wall_at(self, audio_time: float) -> float | None:
+        """When the audio at this session time reached the server."""
+        clock = self._clock
+        if not clock:
+            return None
+        times = [mark[0] for mark in clock]
+        index = bisect.bisect_left(times, audio_time - 1e-3)
+        if index >= len(clock):
+            return clock[-1][1]
+        if index == 0:
+            first_time, first_wall = clock[0]
+            return first_wall - max(0.0, first_time - audio_time)
+        return clock[index][1]
+
+    def _feed_stream(self, samples: np.ndarray, chunk_start: float) -> None:
+        """Send this chunk to the open stream, opening one when needed. Never waits."""
+        opener = getattr(self.recognizer, "open_stream", None)
+        if opener is None:
+            return
+        language = self.speaker_language
+        key = (language, self.glossary.hotwords(language))
+        stream = self._stream
+        between_phrases = not self.speech_active and len(self.buffer) == 0
+        if stream is not None and (stream.failed or stream.closed or (key != self._stream_key and between_phrases)):
+            self._close_stream()
+            stream = None
+        if stream is None:
+            if not between_phrases:
+                return
+            try:
+                stream = opener(key[0], key[1], chunk_start)
+            except Exception:
+                logger.exception("could not open a speech stream for session %s", self.doc["id"])
+                return
+            self._stream = stream
+            self._stream_key = key
+        stream.feed(float_to_pcm16(samples))
+
+    def _close_stream(self) -> None:
+        stream = self._stream
+        self._stream = None
+        self._stream_key = None
+        if stream is not None:
+            with contextlib.suppress(Exception):
+                stream.close()
+
+    async def _recognize(
+        self,
+        audio: np.ndarray,
+        language: str,
+        hotwords: str | None,
+        whole: bool = False,
+        origin: float | None = None,
+    ) -> Transcript:
+        stream = self._stream
+        if stream is not None and origin is not None and stream.usable_for(origin):
+            end = origin + len(audio) / self.config.sample_rate
+            if whole:
+                words = await asyncio.to_thread(stream.finalize, origin, end)
+            else:
+                words = stream.words(origin, end)
+            if not stream.failed:
+                return Transcript(words)
         if whole:
             self._billed_pcm = b""
             self._cached_words = []
@@ -718,7 +886,16 @@ class SessionPipeline:
             self._pending_pcm = self._billed_pcm
             self._pending_words = cached
             self._billed_pcm = pcm
-            return pcm16_to_float(fresh), offset, cached
+            # A fraction of a second heard alone comes back as guesses and cut
+            # words. Hear again from the last word gap at least REHEAR_SECONDS
+            # back, so the new audio has context, and keep only the words before it.
+            boundary = 0.0
+            for word in cached:
+                if word.end <= offset - REHEAR_SECONDS:
+                    boundary = max(boundary, word.end)
+            kept = [word for word in cached if word.end <= boundary]
+            start = int(boundary * SAMPLE_RATE) * 2
+            return pcm16_to_float(pcm[start:]), boundary, kept
         self._pending_pcm = self._billed_pcm
         self._pending_words = list(self._cached_words)
         self._billed_pcm = pcm
@@ -923,34 +1100,45 @@ class SessionPipeline:
         await self._emit("status")
 
     async def _emit(self, event_type: str, line: dict | None = None) -> None:
+        durable = event_type in {"line", "deleted"} or (
+            event_type == "status" and self.doc.get("status") in {"ended", "deleted"}
+        )
         async with self.lock:
             self.doc["seq"] = int(self.doc.get("seq") or 0) + 1
-            snapshot = copy.deepcopy(self.doc)
+            now = time.monotonic()
+            # A grey-line update arrives about every 0.6s. Copying and saving the
+            # whole transcript each time grows with the sermon, so those saves are
+            # spaced out. Live listeners read the in-memory document, not the save.
+            save = event_type != "state" or now - self._saved_at >= self.config.state_save_seconds
+            snapshot = copy.deepcopy(self.doc) if (save or (durable and self.durable)) else None
+            if save:
+                self._saved_at = now
             event = {
                 "type": event_type,
-                "seq": snapshot["seq"],
-                "status": snapshot.get("status"),
-                "banner": snapshot.get("banner") or "",
+                "seq": self.doc["seq"],
+                "status": self.doc.get("status"),
+                "banner": self.doc.get("banner") or "",
                 "speaker_language": self.speaker_language,
                 "translation_language": self._caption_language(),
-                "voice": bool(snapshot.get("voice")),
-                "service_name": snapshot.get("service_name") or "",
-                "service_note": snapshot.get("service_note") or "",
-                "service_date": snapshot.get("service_date") or "",
-                "provisional": snapshot.get("provisional"),
+                "voice": bool(self.doc.get("voice")),
+                "service_name": self.doc.get("service_name") or "",
+                "service_note": self.doc.get("service_note") or "",
+                "service_date": self.doc.get("service_date") or "",
+                "provisional": copy.deepcopy(self.doc.get("provisional")),
                 "line": copy.deepcopy(line) if line else None,
-                "metrics": snapshot.get("metrics") or {},
+                "metrics": copy.deepcopy(self.doc.get("metrics") or {}),
             }
-        await self.repo.save(snapshot["id"], snapshot)
-        await self.repo.publish(snapshot["id"], event)
-        durable = event_type in {"line", "deleted"} or (
-            event_type == "status" and snapshot.get("status") in {"ended", "deleted"}
-        )
-        if self.durable and durable:
+        session_id = self.doc["id"]
+        if save and snapshot is not None:
+            await self.repo.save(session_id, snapshot)
+        await self.repo.publish(session_id, event)
+        if self.durable and durable and snapshot is not None:
             try:
                 await self.durable(snapshot)
             except Exception:
-                logger.exception("could not save service %s", snapshot["id"])
+                logger.exception("could not save service %s", session_id)
+        if event_type == "state":
+            self._maybe_translate_provisional()
 
     def _spawn(self, coroutine, track: bool = True) -> None:
         task = asyncio.create_task(coroutine)
@@ -963,7 +1151,7 @@ class SessionPipeline:
             return False
         if not self._carry or self._final_next != self._final_turn:
             return False
-        return self.session_time - float(self._carry["t1"]) >= self.config.reading_gap_seconds
+        return self.session_time - float(self._carry["t1"]) >= self.config.carry_quiet_seconds
 
     def _sentence_gate(self, line: CaptionLine) -> list[CaptionLine]:
         """Send only text up to the last full stop. Hold the rest for the next chunk."""
@@ -1013,7 +1201,7 @@ class SessionPipeline:
             id=str(carry["id"]),
             state="provisional",
             original=text,
-            translation="",
+            translation=self._grey_translation(str(carry["id"])),
             t0=float(carry["t0"]),
             t1=float(carry["t1"]),
             stt_ms=stt_ms,
@@ -1058,7 +1246,7 @@ class SessionPipeline:
                         ready = force or (
                             not self.speech_active
                             and not self.decoding
-                            and quiet_for >= self.config.reading_gap_seconds
+                            and quiet_for >= self.config.carry_quiet_seconds
                         )
                         if ready:
                             line = self._take_carry_line()
@@ -1269,11 +1457,15 @@ def finish_translation(source: str, text: str, keep: set[str] | None = None, *, 
     # The listener language wins. A caption already heard in that language stays there.
     if target in {"en", "id"} and phrase_language(source) == target and phrase_language(text) not in {None, target}:
         text = source
-    return polish_translation(repair_translation(source, text, kept, target=target), kept)
+    return polish_translation(repair_translation(source, text, kept, target=target), kept, target=target)
 
 
-def polish_translation(text: str, keep: set[str] | None = None) -> str:
-    """Capitalize the line, and do not capitalize a word only because a comma preceded it."""
+def polish_translation(text: str, keep: set[str] | None = None, *, target: str | None = None) -> str:
+    """Capitalize the line, and do not capitalize a word only because a comma preceded it.
+
+    Indonesian output also loses stray capitals in mid-sentence. English output
+    keeps them: there they are names such as Lord, Gospel, or John.
+    """
     cleaned = " ".join(text.split())
     if not cleaned:
         return cleaned
@@ -1286,6 +1478,8 @@ def polish_translation(text: str, keep: set[str] | None = None) -> str:
             return match.group(0)
         return " " + word[0].lower() + word[1:]
 
+    if target == "en":
+        return re.sub(r"(?<=,)\s+([A-Z][\w]+)", fix, cleaned)
     return re.sub(r"(?<=[^\s.?!])\s+([A-Z][\w]+)", fix, cleaned)
 
 

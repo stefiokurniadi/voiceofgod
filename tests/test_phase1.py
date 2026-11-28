@@ -32,6 +32,7 @@ FAST = PipelineConfig(
     capture_stall_seconds=30,
     min_decode_seconds=0.15,
     min_sentence_words=4,
+    provisional_translate_seconds=0.0,
 )
 
 
@@ -57,7 +58,7 @@ async def settle(pipe: SessionPipeline) -> None:
     await feed(pipe, pipe.config.hangover_seconds + 0.25, 0.0)
     await pipe.idle()
     if pipe._carry:
-        await feed(pipe, pipe.config.reading_gap_seconds + 0.35, 0.0)
+        await feed(pipe, pipe.config.carry_quiet_seconds + 0.35, 0.0)
         await pipe.idle()
 
 
@@ -578,7 +579,7 @@ async def test_quiet_and_stop_send_the_unfinished_sentence():
     await feed(pipe, 0.4, 0.0)
     await pipe.idle()
     assert translator.calls == []
-    await feed(pipe, pipe.config.reading_gap_seconds + 0.35, 0.0)
+    await feed(pipe, pipe.config.carry_quiet_seconds + 0.35, 0.0)
     await pipe.idle()
     assert translator.calls
     assert "mungkin" in translator.calls[0]
@@ -631,7 +632,7 @@ async def test_a_revision_replaces_the_original_and_keeps_what_was_heard():
 
     glossary = Glossary.load(GLOSSARY_PATH)
     pipe = SessionPipeline(
-        document(),
+        document("mix"),
         MemoryRepository(),
         ScriptedRecognizer(["morning", "kalian."]),
         Revising(),
@@ -645,6 +646,37 @@ async def test_a_revision_replaces_the_original_and_keeps_what_was_heard():
     assert "Perhaps you." in line["translation"]
 
 
+@pytest.mark.asyncio
+async def test_plain_english_and_indonesian_translate_without_revising():
+    class Both:
+        def __init__(self):
+            self.revised = 0
+            self.translated = 0
+
+        async def revise(self, request):
+            self.revised += 1
+            return request.text, "direvisi.", []
+
+        async def translate(self, request):
+            del request
+            self.translated += 1
+            return "Kasih karunia Tuhan.", []
+
+    for language in ("en", "id"):
+        translator = Both()
+        pipe = SessionPipeline(
+            document(language),
+            MemoryRepository(),
+            ScriptedRecognizer(["the", "grace", "of", "God."] if language == "en" else ["kasih", "karunia", "Tuhan."]),
+            translator,
+            Glossary.load(GLOSSARY_PATH),
+            FAST,
+        )
+        await speak(pipe)
+        assert translator.revised == 0
+        assert translator.translated >= 1
+
+
 def test_a_source_token_comes_back_as_the_spoken_words():
     glossary = Glossary([], []).merged([], [{"en": "grace", "id": "anugerah"}])
     protection = glossary.protect("full of grace", "en")
@@ -653,3 +685,64 @@ def test_a_source_token_comes_back_as_the_spoken_words():
     assert missing == []
     translated, _missing = glossary.restore(protection.text, protection)
     assert "anugerah" in translated
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_sentence_is_sent_after_a_short_quiet():
+    translator = _RecordingTranslator()
+    pipe = _translated(["mungkin", "kalian"], translator)
+    assert pipe.config.carry_quiet_seconds < pipe.config.reading_gap_seconds
+    await pipe.start()
+    await feed(pipe, 1.0, 0.25)
+    await feed(pipe, 0.4, 0.0)
+    await pipe.idle()
+    assert translator.calls == []
+    more = pipe.config.carry_quiet_seconds + 0.2
+    assert 0.4 + more < pipe.config.reading_gap_seconds
+    await feed(pipe, more, 0.0)
+    await pipe.idle()
+    assert translator.calls
+    await pipe.stop()
+
+
+@pytest.mark.asyncio
+async def test_lag_counts_from_the_last_spoken_word_not_from_the_flush():
+    pipe = _translated(["mungkin", "kalian"], _RecordingTranslator())
+    await pipe.start()
+    await feed(pipe, 1.0, 0.25)
+    await feed(pipe, 0.4, 0.0)
+    await pipe.idle()
+    assert pipe._carry
+    await asyncio.sleep(0.3)
+    await feed(pipe, pipe.config.carry_quiet_seconds + 0.35, 0.0)
+    await pipe.idle()
+    line = pipe.doc["lines"][0]
+    assert line["latency_ms"] >= 300
+    assert pipe.doc["metrics"]["lag_ms"] == line["latency_ms"]
+    await pipe.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_grey_line_gets_a_translation_while_the_preacher_talks():
+    translator = _RecordingTranslator()
+    config = PipelineConfig(**{**FAST.__dict__, "provisional_translate_seconds": 0.05})
+    pipe = _translated(["hello", "church", "this", "morning"], translator, config)
+    await pipe.start()
+    await feed(pipe, 1.0, 0.25)
+    await pipe.idle()
+    provisional = pipe.doc["provisional"]
+    assert provisional and provisional["state"] == "provisional"
+    assert translator.calls
+    assert provisional["translation"]
+    assert provisional["listener_translation"] == provisional["translation"]
+    await pipe.stop()
+
+
+def test_english_output_keeps_names_and_lowers_a_word_after_a_comma():
+    from app.pipeline import finish_translation, polish_translation
+
+    assert polish_translation("Let us pray before reading the Gospel of John.", set(), target="en") == (
+        "Let us pray before reading the Gospel of John."
+    )
+    assert polish_translation("Good morning, Brothers and sisters.", set(), target="en") == "Good morning, brothers and sisters."
+    assert "Lord" in finish_translation("Hari ini kita membuka firman Tuhan.", "Today we open the word of the Lord.", set(), target="en")

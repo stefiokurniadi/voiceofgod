@@ -5,7 +5,9 @@ import base64
 import inspect
 import json
 import logging
+import queue
 import threading
+import time
 
 import httpx
 import numpy as np
@@ -258,6 +260,7 @@ def _words_from_google(body: dict, duration: float) -> list[Word]:
     return words
 
 
+CHIRP_RETRY_SECONDS = 600.0
 _SPEECH_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
 
@@ -367,6 +370,7 @@ class GoogleRecognizer:
         self._lock = threading.Lock()
         self._credentials = None
         self.billed_once = True
+        self._chirp_off_until = 0.0
 
     def ensure_loaded(self) -> None:
         self.loaded = True
@@ -402,9 +406,17 @@ class GoogleRecognizer:
         pcm = float_to_pcm16(samples)
         if not pcm:
             return Transcript([])
-        if self._chirp_ready():
+        if self._chirp_ready() and time.monotonic() >= self._chirp_off_until:
             try:
                 return self._transcribe_chirp(samples, pcm, language, hotwords)
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code in {401, 403}:
+                    # A refused login will not fix itself clip by clip. Each retry
+                    # would add a wasted round trip before the fallback.
+                    self._chirp_off_until = time.monotonic() + CHIRP_RETRY_SECONDS
+                    logger.warning("Chirp 3 refused access (%s); using Speech-to-Text v1 for 10 minutes", error.response.status_code)
+                else:
+                    logger.exception("Chirp 3 failed for this clip; using the previous recognizer")
             except Exception:
                 logger.exception("Chirp 3 failed for this clip; using the previous recognizer")
         return self._transcribe_v1(samples, pcm, language, hotwords)
@@ -419,13 +431,13 @@ class GoogleRecognizer:
             f"/locations/{region}/recognizers/_:recognize"
         )
         headers = {"Authorization": f"Bearer {token}", "x-goog-user-project": self.project}
-        with self._lock:
-            response = self._client.post(url, headers=headers, json=chirp_request(pcm, language, hotwords), timeout=self.timeout)
+        # No lock here: httpx.Client is thread-safe, and one lock made every
+        # session's call wait behind every other session's call.
+        response = self._client.post(url, headers=headers, json=chirp_request(pcm, language, hotwords), timeout=self.timeout)
         if response.status_code == 400 and "WordTimeOffsets" in response.text:
-            with self._lock:
-                response = self._client.post(
-                    url, headers=headers, json=chirp_request(pcm, language, hotwords, word_times=False), timeout=self.timeout
-                )
+            response = self._client.post(
+                url, headers=headers, json=chirp_request(pcm, language, hotwords, word_times=False), timeout=self.timeout
+            )
         response.raise_for_status()
         duration = len(samples) / SAMPLE_RATE
         return Transcript(_words_from_google(response.json(), duration))
@@ -449,12 +461,11 @@ class GoogleRecognizer:
             payload["config"]["alternativeLanguageCodes"] = codes[1:]
         if phrases:
             payload["config"]["speechContexts"] = [{"phrases": phrases[:40], "boost": 12}]
-        with self._lock:
-            response = self._client.post(
-                "https://speech.googleapis.com/v1/speech:recognize",
-                headers={"x-goog-api-key": self.api_key},
-                json=payload,
-            )
+        response = self._client.post(
+            "https://speech.googleapis.com/v1/speech:recognize",
+            headers={"x-goog-api-key": self.api_key},
+            json=payload,
+        )
         response.raise_for_status()
         duration = len(samples) / SAMPLE_RATE
         return Transcript(_words_from_google(response.json(), duration))
@@ -549,6 +560,10 @@ class SonioxRecognizer:
     def close(self) -> None:
         return None
 
+    def open_stream(self, language: str, hotwords: str | None, origin: float) -> SonioxStream:
+        """A live connection for one session, starting at that session's time."""
+        return SonioxStream(self.api_key, soniox_request(self.model, language, hotwords), origin, connect=self.connect, timeout=self.timeout)
+
     def transcribe(self, audio, language: str, hotwords: str | None = None) -> Transcript:
         samples = np.asarray(audio if audio is not None else [], dtype=np.float32)
         pcm = float_to_pcm16(samples)
@@ -589,6 +604,164 @@ class SonioxRecognizer:
                 if body.get("finished"):
                     break
         return tokens
+
+
+_SONIOX_MARKERS = {"<fin>", "<end>"}
+
+
+class SonioxStream:
+    """One open Soniox connection for one live session.
+
+    Audio is sent as it arrives. Words are read back by session time, so a grey
+    line costs no network round trip and audio is sent to Soniox only once.
+    """
+
+    def __init__(self, api_key: str, config: dict, origin: float, connect=None, timeout: float = 10.0):
+        self.origin = float(origin)
+        self.failed = False
+        self.closed = False
+        self._api_key = api_key
+        self._config = config
+        self._connect = connect
+        self._timeout = timeout
+        self._outbox: queue.Queue = queue.Queue(maxsize=3000)
+        self._lock = threading.Lock()
+        self._final: list[dict] = []
+        self._partial: list[dict] = []
+        self._fin = threading.Event()
+        # Session time up to which words were already given to a final line.
+        self.taken_until: float | None = None
+        self._thread = threading.Thread(target=self._run, name="soniox-stream", daemon=True)
+        self._thread.start()
+
+    def feed(self, pcm: bytes) -> bool:
+        if self.failed or self.closed or not pcm:
+            return False
+        try:
+            self._outbox.put_nowait(pcm)
+        except queue.Full:
+            logger.warning("Soniox stream fell behind; using one request per clip")
+            self.failed = True
+            return False
+        return True
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self._outbox.put_nowait(None)
+        except queue.Full:
+            pass
+
+    def usable_for(self, start: float) -> bool:
+        return not self.failed and not self.closed and start + 1e-3 >= self.origin
+
+    def mark_taken(self, until: float) -> None:
+        if self.taken_until is None or until > self.taken_until:
+            self.taken_until = until
+
+    def words(self, start: float, end: float, final_only: bool = False) -> list[Word]:
+        """Words whose middle falls in [start, end), timed from start.
+
+        A word Soniox timed just before start, and that no earlier line took,
+        belongs here too, so a phrase boundary does not drop it.
+        """
+        lower = start
+        if self.taken_until is not None and self.taken_until < start:
+            lower = max(self.taken_until, start - 1.0)
+        with self._lock:
+            keep_after = (start - self.origin - 30.0) * 1000
+            if keep_after > 0 and self._final and float(self._final[0].get("end_ms") or 0) < keep_after:
+                self._final = [token for token in self._final if float(token.get("end_ms") or 0) >= keep_after]
+            tokens = list(self._final) + ([] if final_only else list(self._partial))
+        chosen = []
+        for word in words_from_soniox(tokens):
+            middle = self.origin + (word.start + word.end) / 2
+            if lower <= middle < end:
+                chosen.append(Word(word.text, max(0.0, self.origin + word.start - start), self.origin + word.end - start))
+        return chosen
+
+    def finalize(self, start: float, end: float, wait: float = 2.5) -> list[Word]:
+        """Ask Soniox to settle everything heard so far, then read the words."""
+        if not self.failed and not self.closed:
+            self._fin.clear()
+            try:
+                self._outbox.put_nowait({"type": "finalize"})
+                self._fin.wait(wait)
+            except queue.Full:
+                pass
+        words = self.words(start, end)
+        self.mark_taken(start + words[-1].end if words else end)
+        return words
+
+    def _run(self) -> None:
+        connect = self._connect
+        if connect is None:
+            from websockets.sync.client import connect as default_connect
+
+            connect = default_connect
+        try:
+            with connect(
+                SONIOX_STT_URL,
+                additional_headers={"Authorization": f"Bearer {self._api_key}"},
+                open_timeout=self._timeout,
+                close_timeout=5,
+            ) as ws:
+                ws.send(json.dumps(self._config))
+                reader = threading.Thread(target=self._read, args=(ws,), name="soniox-read", daemon=True)
+                reader.start()
+                while True:
+                    item = self._outbox.get()
+                    if item is None:
+                        ws.send("")
+                        break
+                    if self.failed:
+                        break
+                    if isinstance(item, dict):
+                        ws.send(json.dumps(item))
+                    else:
+                        ws.send(item)
+                reader.join(timeout=5)
+        except Exception:
+            if not self.closed:
+                logger.exception("Soniox stream stopped; using one request per clip")
+            self.failed = True
+        finally:
+            self._fin.set()
+
+    def _read(self, ws) -> None:
+        try:
+            while True:
+                body = json.loads(ws.recv())
+                if body.get("error_code") is not None:
+                    logger.warning("Soniox stream error %s: %s", body.get("error_code"), body.get("error_message"))
+                    self.failed = True
+                    break
+                finals = []
+                partial = []
+                fin = False
+                for token in body.get("tokens") or []:
+                    text = token.get("text") or ""
+                    if text in _SONIOX_MARKERS:
+                        fin = fin or text == "<fin>"
+                        continue
+                    if not text:
+                        continue
+                    (finals if token.get("is_final") else partial).append(token)
+                with self._lock:
+                    self._final.extend(finals)
+                    self._partial = partial
+                if fin:
+                    self._fin.set()
+                if body.get("finished"):
+                    break
+        except Exception:
+            if not self.closed:
+                logger.info("Soniox stream closed")
+            self.failed = True
+        finally:
+            self._fin.set()
 
 
 def speech_model_label(recognizer) -> str:

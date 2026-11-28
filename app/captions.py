@@ -110,8 +110,6 @@ def project_line(data: dict | None, role: str, *, tombstone: bool = False) -> di
         projected["full_original"] = data.get("original") or ""
         projected["full_translation"] = data.get("translation") or ""
         projected["heard"] = data.get("heard") or ""
-    if role == "listener" and data.get("state") == "provisional" and not suppressed:
-        projected["translation"] = ""
     if "settled" in data:
         projected["settled"] = max(0, int(data.get("settled") or 0))
     projected["audio"] = bool(data.get("audio"))

@@ -63,7 +63,8 @@
 
     const view = CaptionView(captions, {
       fieldOf,
-      finalsOnly: () => fieldOf() === "translation",
+      // The grey translation shows once it arrives. It is replaced by the final line.
+      finalsOnly: false,
       dictate: () => fieldOf() === "original",
       jumpButton: document.querySelector("#jump")
     });

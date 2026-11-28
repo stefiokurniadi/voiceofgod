@@ -270,3 +270,86 @@ async def test_settings_save_soniox_for_the_next_service():
     assert pipeline.doc["tts_provider"] == "google"
     assert pipeline.recognizer is app.state.recognizers["default"]
     assert pipeline.speaker is app.state.director._speaker_for({"tts_provider": "google"})
+
+
+class _LiveSocket:
+    """A fake Soniox stream: partial words while audio arrives, finals on finalize."""
+
+    def __init__(self):
+        import queue
+
+        self.sent = []
+        self.inbox = queue.Queue()
+        self.audio_bytes = 0
+
+    def send(self, data):
+        self.sent.append(data)
+        if isinstance(data, bytes):
+            self.audio_bytes += len(data)
+            if self.audio_bytes >= 32000 and not getattr(self, "_partial", False):
+                self._partial = True
+                self.inbox.put(json.dumps({"tokens": [{"text": "Hello", "is_final": False, "start_ms": 1100, "end_ms": 1400}]}))
+            return
+        if data == "":
+            self.inbox.put(json.dumps({"tokens": [], "finished": True}))
+            return
+        if json.loads(data).get("type") == "finalize":
+            self.inbox.put(json.dumps({"tokens": [
+                {"text": "Hello", "is_final": True, "start_ms": 1100, "end_ms": 1400},
+                {"text": " church.", "is_final": True, "start_ms": 1450, "end_ms": 1900},
+                {"text": "<fin>", "is_final": True},
+            ]}))
+
+    def recv(self, timeout=None):
+        return self.inbox.get(timeout=timeout or 5)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_soniox_streams_one_connection_for_a_live_session():
+    import asyncio
+
+    from app.pipeline import SessionPipeline
+    from tests.test_phase1 import document, feed
+
+    sockets = []
+
+    def connect(url, **kwargs):
+        del url, kwargs
+        sockets.append(_LiveSocket())
+        return sockets[-1]
+
+    pipe = SessionPipeline(
+        document(),
+        MemoryRepository(),
+        SonioxRecognizer("secret", connect=connect),
+        GlossaryTranslator(),
+        Glossary.load(GLOSSARY_PATH),
+        FAST,
+    )
+    await pipe.start()
+    await feed(pipe, 1.0, 0.0)
+    await feed(pipe, 1.0, 0.25)
+    for _ in range(50):
+        if pipe.doc.get("provisional"):
+            break
+        await feed(pipe, 0.2, 0.25)
+        await asyncio.sleep(0.02)
+    await feed(pipe, 1.0, 0.0)
+    await pipe.idle()
+    await pipe.stop()
+    assert len(sockets) == 1
+    assert json.loads(sockets[0].sent[0])["language_hints"] == ["en"]
+    finals = [line for line in pipe.doc["lines"] if line["state"] == "final"]
+    assert [line["original"] for line in finals] == ["Hello church."]
+    assert finals[0]["t0"] == pytest.approx(1.1, abs=0.05)
+    for _ in range(100):
+        if sockets[0].sent[-1] == "":
+            break
+        await asyncio.sleep(0.01)
+    assert sockets[0].sent[-1] == ""
