@@ -17,6 +17,35 @@ window.CaptionView = function (container, options) {
     });
   }
 
+  // True only while a live event is applied, so a page load or reconnect does
+  // not pop up every passage cited earlier.
+  let liveEvent = false;
+
+  function ensureBible(node, line) {
+    let chip = node.querySelector(":scope > .bible-chip");
+    const ref = line.bible;
+    if (!options.onBible || !ref || !ref.usfm || line.state !== "final" || line.hidden) {
+      if (chip) chip.remove();
+      return;
+    }
+    const fresh = !chip;
+    if (!chip) {
+      chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "bible-chip";
+      chip.addEventListener("click", (event) => {
+        event.stopPropagation();
+        options.onBible(JSON.parse(chip.dataset.ref), { tapped: true });
+      });
+      const tools = node.querySelector(":scope > .line-tools");
+      if (tools) node.insertBefore(chip, tools);
+      else node.append(chip);
+    }
+    chip.dataset.ref = JSON.stringify(ref);
+    chip.textContent = `📖 ${options.bibleLabel ? options.bibleLabel(ref) : ref.en}`;
+    if (fresh && liveEvent) options.onBible(ref, { tapped: false });
+  }
+
   function startsParagraph(node, start) {
     const previous = node.previousElementSibling;
     if (!previous || !previous.dataset.id) return false;
@@ -145,6 +174,8 @@ window.CaptionView = function (container, options) {
     }
     node.dataset.t0 = String(Number(line.t0) || 0);
     node.dataset.t1 = String(Number(line.t1) || 0);
+    delete node.dataset.settling;
+    if (line.state === "final") retireSettling(line, node);
     const body = ensureBody(node);
     if (dictating(line)) renderDictation(body, text, Number(line.settled) || 0);
     else {
@@ -165,14 +196,42 @@ window.CaptionView = function (container, options) {
       next.classList.toggle("paragraph", startsParagraph(next, Number(next.dataset.t0) || 0));
     }
     if (options.decorate) options.decorate(node, line);
+    ensureBible(node, line);
     markLive();
   }
 
+  // A grey line that stops being grey is usually being translated; its final
+  // version arrives a second or two later. Keep its words on screen until then
+  // instead of blanking them. A line that never comes back is removed later.
+  const SETTLE_MS = 8000;
+
   function clearProvisional(exceptId) {
     for (const node of [...container.querySelectorAll(".provisional")]) {
-      if (!exceptId || node.dataset.id !== exceptId) node.remove();
+      if (exceptId && node.dataset.id === exceptId) continue;
+      if (!node.dataset.settling) node.dataset.settling = String(Date.now());
+      node.classList.add("settling");
+    }
+    sweepSettling();
+  }
+
+  function sweepSettling() {
+    const now = Date.now();
+    for (const node of [...container.querySelectorAll("[data-settling]")]) {
+      if (now - Number(node.dataset.settling) > SETTLE_MS) node.remove();
     }
   }
+
+  // A final line replaces settling words from the same stretch of speech.
+  function retireSettling(line, keep) {
+    const start = Number(line.t0) || 0;
+    const end = Number(line.t1) || start;
+    for (const node of [...container.querySelectorAll("[data-settling]")]) {
+      if (node === keep) continue;
+      const t0 = Number(node.dataset.t0) || 0;
+      if (t0 >= start - 0.05 && t0 < end + 0.05) node.remove();
+    }
+  }
+  setInterval(sweepSettling, 2000);
 
   function applyResume(lines, provisional) {
     for (const line of lines || []) upsert(line);
@@ -200,7 +259,12 @@ window.CaptionView = function (container, options) {
   }
 
   function applyEvent(event) {
-    if (event.line) upsert(event.line);
+    liveEvent = true;
+    try {
+      if (event.line) upsert(event.line);
+    } finally {
+      liveEvent = false;
+    }
     if (showGrowing(event.provisional)) upsert(event.provisional);
     else if (event.type === "state" || event.type === "line" || event.type === "snapshot" || event.type === "resume") {
       clearProvisional(event.line && event.line.id);

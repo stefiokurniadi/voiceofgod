@@ -311,7 +311,7 @@ def speech_language_codes(language: str) -> list[str]:
     return ["en-US"]
 
 
-def chirp_request(pcm: bytes, language: str, hotwords: str | None, word_times: bool = False) -> dict:
+def chirp_request(pcm: bytes, language: str, hotwords: str | None, word_times: bool = False, hints: bool = True) -> dict:
     """Speech-to-Text V2 body for one Chirp 3 clip.
 
     Word timestamps and phrase hints together make Chirp return "not found".
@@ -331,7 +331,7 @@ def chirp_request(pcm: bytes, language: str, hotwords: str | None, word_times: b
         "model": "chirp_3",
         "features": features,
     }
-    phrases = [] if word_times else speech_phrases(hotwords, limit=200, language=language)
+    phrases = [] if (word_times or not hints) else speech_phrases(hotwords, limit=200, language=language)
     if phrases:
         config["adaptation"] = {
             "phraseSets": [{
@@ -371,8 +371,12 @@ class GoogleRecognizer:
         self._lock = threading.Lock()
         self._credentials = None
         self.billed_once = True
-        # Grey lines and hold-limit cuts need real word times. Chirp cannot give
-        # them with phrase hints, so those calls ask for times instead of hints.
+        # Chirp 3 is never sent phrase hints. With hints it reads the hint list
+        # back as a caption on quiet audio ("Holy Spirit Roh Kudus grace
+        # anugerah ...", seen in real services) and replaced a correctly heard
+        # word in a finished line. Without hints every call also gets real word
+        # times. Speech-to-Text v1 still receives hints.
+        self.chirp_hints = False
         self.timed_partials = True
         self._chirp_off_until = 0.0
 
@@ -437,12 +441,13 @@ class GoogleRecognizer:
         headers = {"Authorization": f"Bearer {token}", "x-goog-user-project": self.project}
         # No lock here: httpx.Client is thread-safe, and one lock made every
         # session's call wait behind every other session's call.
+        hints = self.chirp_hints and not timed
         response = self._client.post(
-            url, headers=headers, json=chirp_request(pcm, language, hotwords, word_times=timed), timeout=self.timeout
+            url, headers=headers, json=chirp_request(pcm, language, hotwords, word_times=not hints, hints=hints), timeout=self.timeout
         )
         if response.status_code == 400 and "WordTimeOffsets" in response.text:
             response = self._client.post(
-                url, headers=headers, json=chirp_request(pcm, language, hotwords, word_times=False), timeout=self.timeout
+                url, headers=headers, json=chirp_request(pcm, language, hotwords, word_times=False, hints=hints), timeout=self.timeout
             )
         response.raise_for_status()
         duration = len(samples) / SAMPLE_RATE

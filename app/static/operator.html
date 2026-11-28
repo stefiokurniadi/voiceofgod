@@ -257,12 +257,16 @@
       </footer>
     </aside>
 
-    <div class="columns">
-      <section aria-labelledby="original-head">
+    <div class="columns" data-show="original">
+      <div class="segmented column-switch" role="group" aria-label="Caption column">
+        <button type="button" data-column="original" aria-pressed="true">Original</button>
+        <button type="button" data-column="translation" aria-pressed="false">Translation</button>
+      </div>
+      <section class="column-original" aria-labelledby="original-head">
         <div class="column-head"><h2 id="original-head">Original</h2><span id="original-lang">English</span></div>
         <main class="captions" id="original" data-size="2"></main>
       </section>
-      <section aria-labelledby="translation-head">
+      <section class="column-translation" aria-labelledby="translation-head">
         <div class="column-head"><h2 id="translation-head">Translation</h2><span id="translation-lang">Bahasa Indonesia</span></div>
         <main class="captions" id="translation" data-size="2"></main>
       </section>
@@ -327,6 +331,7 @@
   </dialog>
   <script src="/static/ui.js"></script>
   <script src="/static/captions.js"></script>
+  <script src="/static/bible.js"></script>
   <script>
     const sessionId = location.pathname.split("/").filter(Boolean).pop();
     const token = new URLSearchParams(location.search).get("k") || "";
@@ -357,7 +362,11 @@
     let youtubeDrag = false;
 
     // Both columns read as one running text. Tap a sentence to hide it.
+    // A cited passage gets a chip that opens it; the operator page does not pop it up by itself.
+    const bible = BibleSheet({});
     const originalView = CaptionView(document.querySelector("#original"), {
+      onBible: (ref, how) => { if (how.tapped) bible.open(ref, "id"); },
+      bibleLabel: (ref) => ref.id,
       fieldOf: () => "full_original",
       decorate: decorate,
       keepHidden: true,
@@ -369,6 +378,21 @@
       keepHidden: true,
       flow: true
     });
+
+    // On a phone the two caption columns share one box; this switch picks which one shows.
+    const columns = document.querySelector(".columns");
+    function showColumn(name) {
+      columns.dataset.show = name;
+      for (const button of columns.querySelectorAll("[data-column]")) {
+        button.setAttribute("aria-pressed", button.dataset.column === name ? "true" : "false");
+        button.classList.toggle("active", button.dataset.column === name);
+      }
+      try { localStorage.setItem("voiceofgod-operator-column", name); } catch (err) { /* private mode */ }
+    }
+    for (const button of columns.querySelectorAll("[data-column]")) {
+      button.addEventListener("click", () => showColumn(button.dataset.column));
+    }
+    try { showColumn(localStorage.getItem("voiceofgod-operator-column") || "original"); } catch (err) { showColumn("original"); }
 
     for (const tab of document.querySelectorAll("[role=tab]")) {
       tab.addEventListener("click", () => {
@@ -447,7 +471,8 @@
 
     function setRunning(on) {
       startButton.classList.toggle("live", on);
-      startButton.textContent = on ? "Live" : (snapshot.status === "paused" ? "Resume captions" : "Start captions");
+      // Live from another device or tab: this button adds this device's microphone.
+      startButton.textContent = on ? "Live" : (snapshot.status === "paused" ? "Resume captions" : (snapshot.status === "live" ? "Use this microphone" : "Start captions"));
       startButton.setAttribute("aria-pressed", on ? "true" : "false");
       setStopControl();
     }

@@ -34,6 +34,7 @@ class CaptionLine:
     released: bool = False
     reference_en: str | None = None
     reference_id: str | None = None
+    bible: dict | None = None
     listener_original: str = ""
     listener_translation: str = ""
     stt_ms: float | None = None
@@ -55,6 +56,7 @@ class CaptionLine:
             "released": self.released,
             "reference_en": self.reference_en,
             "reference_id": self.reference_id,
+            "bible": self.bible,
             "listener_original": self.listener_original or self.original,
             "listener_translation": self.listener_translation or self.translation,
             "stt_ms": self.stt_ms,
@@ -101,6 +103,7 @@ def project_line(data: dict | None, role: str, *, tombstone: bool = False) -> di
         "suppressed": suppressed,
         "reference_en": data.get("reference_en"),
         "reference_id": data.get("reference_id"),
+        "bible": data.get("bible"),
     }
     if role == "operator":
         projected["latency_ms"] = data.get("latency_ms")

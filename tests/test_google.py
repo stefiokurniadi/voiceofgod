@@ -116,9 +116,9 @@ def test_chirp_uses_speech_v2_when_a_service_account_is_available():
     assert seen["body"]["config"]["model"] == "chirp_3"
     assert seen["body"]["config"]["languageCodes"] == ["en-US"]
     assert seen["body"]["config"]["features"]["enableAutomaticPunctuation"] is True
-    assert "enableWordTimeOffsets" not in seen["body"]["config"]["features"]
-    phrases = seen["body"]["config"]["adaptation"]["phraseSets"][0]["inlinePhraseSet"]["phrases"]
-    assert {"value": "Pastor John"} in phrases
+    # Chirp gets real word times and no phrase hints (hints made it invent captions).
+    assert seen["body"]["config"]["features"]["enableWordTimeOffsets"] is True
+    assert "adaptation" not in seen["body"]["config"]
     assert "key" not in seen["url"]
 
 
@@ -466,3 +466,25 @@ async def test_grey_lines_ask_google_for_times_and_the_finished_phrase_keeps_hin
     await pipe._recognize(np.full(16000, 0.2, dtype=np.float32), "en", None)
     await pipe._recognize(np.full(16000, 0.2, dtype=np.float32), "en", None, whole=True)
     assert seen == [True, False]
+
+
+def test_chirp_is_never_sent_phrase_hints():
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"results": [{"alternatives": [{"transcript": "dari MSCI", "words": [
+            {"word": "dari", "startOffset": "0s", "endOffset": "0.3s"},
+            {"word": "MSCI", "startOffset": "0.3s", "endOffset": "0.9s"},
+        ]}]}]})
+
+    recognizer = GoogleRecognizer("key", "project", client=httpx.Client(transport=httpx.MockTransport(handler)), token_provider=lambda: "token")
+    audio = np.full(16000, 0.1, dtype=np.float32)
+    for timed in (True, False):
+        words = recognizer.transcribe(audio, "id", "Pastor Rianto, Bcomm", timed=timed).words
+        assert [word.text for word in words] == ["dari", "MSCI"]
+        assert words[1].start == pytest.approx(0.3)
+    assert len(sent) == 2
+    for body in sent:
+        assert "adaptation" not in body["config"]
+        assert body["config"]["features"]["enableWordTimeOffsets"] is True

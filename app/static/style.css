@@ -1100,3 +1100,136 @@ body.operator #translation.flow p.final.live { background: none; box-shadow: non
 body.listener main.captions.flow p.final { opacity: 1; }
 body.operator .columns main.captions.flow p.final:has(+ .provisional),
 body.operator .columns main.captions.flow p.final:has(+ .final.live) { color: var(--ink); }
+
+/* Bible passage: a chip on the line that cites it, and a sheet with the bible.com page. */
+.bible-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 0;
+  margin: 0 0 0 0.45rem;
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 0.62em;
+  vertical-align: 0.18em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bible-chip:hover { background: var(--surface-3); }
+.bible-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  height: min(62vh, 560px);
+  background: var(--surface);
+  border-top: 1px solid var(--border-strong);
+  border-radius: 16px 16px 0 0;
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.45);
+  animation: bible-up 0.22s ease;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.bible-sheet[hidden] { display: none; }
+@keyframes bible-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .bible-sheet { animation: none; } }
+.bible-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--sans);
+}
+.bible-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.98rem; }
+.bible-lang { display: inline-flex; padding: 3px; gap: 2px; background: var(--field); border: 1px solid var(--border-strong); border-radius: var(--radius); }
+.bible-lang button {
+  min-height: 30px;
+  padding: 0.2rem 0.7rem;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 0.82rem;
+}
+.bible-lang button.active { background: var(--surface-3); color: var(--ink); }
+.bible-open, .bible-close {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  text-decoration: none;
+  font-size: 0.95rem;
+}
+.bible-open:hover, .bible-close:hover { color: var(--ink); background: var(--surface-2); }
+.bible-frame { flex: 1; width: 100%; border: 0; background: #111; }
+/* Keep the live caption readable above the sheet on a phone. */
+body.listener.bible-open-sheet main.captions { padding-bottom: calc(min(62vh, 560px) + 1rem); }
+@media (min-width: 900px) {
+  .bible-sheet { left: auto; top: 0; width: 420px; height: auto; border-top: 0; border-left: 1px solid var(--border-strong); border-radius: 0; animation-name: bible-side; }
+  @keyframes bible-side { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+  body.listener.bible-open-sheet main.captions { padding-bottom: calc(5.5rem + env(safe-area-inset-bottom)); margin-right: 420px; }
+}
+
+/* Words kept on screen while their line is being translated: no cursor. */
+body.listener main.captions p.provisional.settling::after,
+body.operator #original p.provisional.settling .line-text::after { content: none; }
+
+/* Operator on a phone: captions first, one column at a time, settings below. */
+.column-switch { display: none; }
+@media (max-width: 900px) {
+  .operator-grid { display: flex; flex-direction: column; }
+  .operator-grid > .columns { order: -1; display: flex; flex-direction: column; border-bottom: 1px solid var(--border); }
+  .column-switch {
+    display: flex;
+    gap: 2px;
+    margin: 0.6rem 1rem 0;
+    padding: 3px;
+    background: var(--field);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+  }
+  .column-switch button {
+    flex: 1;
+    min-height: 34px;
+    padding: 0.3rem 0.8rem;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 0.88rem;
+  }
+  .column-switch button.active { background: var(--surface-3); color: var(--ink); }
+  .columns[data-show="original"] .column-translation,
+  .columns[data-show="translation"] .column-original { display: none; }
+  .columns section,
+  .columns section + section { min-height: 0; height: 58vh; height: 58dvh; border: 0; display: flex; flex-direction: column; }
+  .columns section main.captions { flex: 1; min-height: 0; }
+  .columns .column-head h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .columns .column-head { justify-content: flex-end; }
+}
+
+/* Phone header: brand and account on one row, the page tabs scroll on the next. */
+@media (max-width: 640px) {
+  .topbar { row-gap: 0.4rem; }
+  .topbar .nav {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .topbar .nav::-webkit-scrollbar { display: none; }
+  .topbar .nav a { white-space: nowrap; flex: none; }
+}

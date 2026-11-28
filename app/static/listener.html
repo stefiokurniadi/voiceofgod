@@ -32,6 +32,7 @@
   <main class="captions" id="captions" data-size="3"></main>
   <button type="button" id="jump" hidden>↓ Back to live</button>
   <script src="/static/captions.js"></script>
+  <script src="/static/bible.js"></script>
   <script src="/static/ui.js"></script>
   <script>
     const sessionId = location.pathname.split("/").filter(Boolean).pop();
@@ -61,7 +62,18 @@
       return "translation";
     }
 
+    // The language the listener is reading, which is the translation unless they chose the original.
+    function readingLanguage() {
+      const target = UI.captionLanguage(speaker, translationLanguage);
+      if (display !== "original") return target;
+      if (speaker === "mix") return target;
+      return speaker === "en" ? "en" : "id";
+    }
+    const bible = BibleSheet({ language: readingLanguage });
+
     const view = CaptionView(captions, {
+      onBible: (ref) => bible.offer(ref),
+      bibleLabel: (ref) => bible.label(ref, readingLanguage()),
       fieldOf,
       // The grey translation shows once it arrives. It is replaced by the final line.
       finalsOnly: false,
@@ -76,10 +88,13 @@
       statusBadge.textContent = label;
     }
 
+    // Banners are written for the operator ("No audio from the operator microphone",
+    // "Waiting for OBS."). Listeners only see the ones meant for them.
+    const LISTENER_BANNERS = new Set(["Worship", "Development translator is on. These are not real translations."]);
     function setBanner(status, text) {
       if (status === "ended") banner.textContent = "This service has ended. Thank you for joining.";
-      else if (status === "paused" && !text) banner.textContent = "Captions are paused. They will continue shortly.";
-      else banner.textContent = text || "";
+      else if (status === "paused") banner.textContent = "Captions are paused. They will continue shortly.";
+      else banner.textContent = LISTENER_BANNERS.has(text) ? text : "";
     }
 
     function describe(next) {

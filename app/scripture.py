@@ -70,6 +70,26 @@ BOOKS: list[tuple[tuple[str, ...], str, str, bool]] = [
     (("Revelation", "Wahyu"), "Revelation", "Wahyu", False),
 ]
 
+# USFM book codes, as bible.com and other Bible sites use them. A numbered book
+# maps its number to a code; plain John is JHN, "1 John" is 1JN.
+USFM = {
+    "Genesis": "GEN", "Exodus": "EXO", "Leviticus": "LEV", "Numbers": "NUM", "Deuteronomy": "DEU",
+    "Joshua": "JOS", "Judges": "JDG", "Ruth": "RUT", "Ezra": "EZR", "Nehemiah": "NEH", "Esther": "EST",
+    "Job": "JOB", "Psalms": "PSA", "Proverbs": "PRO", "Ecclesiastes": "ECC", "Song of Songs": "SNG",
+    "Isaiah": "ISA", "Jeremiah": "JER", "Lamentations": "LAM", "Ezekiel": "EZK", "Daniel": "DAN",
+    "Hosea": "HOS", "Joel": "JOL", "Amos": "AMO", "Obadiah": "OBA", "Jonah": "JON", "Micah": "MIC",
+    "Nahum": "NAM", "Habakkuk": "HAB", "Zephaniah": "ZEP", "Haggai": "HAG", "Zechariah": "ZEC",
+    "Malachi": "MAL", "Matthew": "MAT", "Mark": "MRK", "Luke": "LUK", "John": "JHN", "Acts": "ACT",
+    "Romans": "ROM", "Galatians": "GAL", "Ephesians": "EPH", "Philippians": "PHP", "Colossians": "COL",
+    "Titus": "TIT", "Philemon": "PHM", "Hebrews": "HEB", "James": "JAS", "Jude": "JUD", "Revelation": "REV",
+}
+NUMBERED_USFM = {
+    "Samuel": {1: "1SA", 2: "2SA"}, "Kings": {1: "1KI", 2: "2KI"}, "Chronicles": {1: "1CH", 2: "2CH"},
+    "John": {1: "1JN", 2: "2JN", 3: "3JN"}, "Corinthians": {1: "1CO", 2: "2CO"},
+    "Thessalonians": {1: "1TH", 2: "2TH"}, "Timothy": {1: "1TI", 2: "2TI"}, "Peter": {1: "1PE", 2: "2PE"},
+}
+NEW_TESTAMENT_FROM = "Matthew"
+
 PREFIX_WORDS = {
     "first": 1,
     "second": 2,
@@ -99,8 +119,15 @@ def _aliases() -> list[tuple[str, str, str, bool]]:
 _ALIAS_ROWS = _aliases()
 _BOOK_PATTERN = "|".join(re.escape(name) for name, *_rest in _ALIAS_ROWS)
 _BOOK_INDEX = {name.casefold(): (display_en, display_id, numbered) for name, display_en, display_id, numbered in _ALIAS_ROWS}
+_NEW_TESTAMENT = {display_en for _names, display_en, _id, _n in BOOKS[[row[1] for row in BOOKS].index(NEW_TESTAMENT_FROM):]}
+# Written "John 3:16" or "Yohanes 3.16", and spoken "John chapter 3 verse 16" or
+# "Yohanes pasal 3 ayat 16". A range is "16-18", "16 sampai 18", or "16 to 18".
 _CITATION_RE = re.compile(
-    rf"(?<![\w])(?:(?P<prefix>[1-3]|[Ii]{{1,3}}|{'|'.join(PREFIX_WORDS)})\s+)?(?P<book>{_BOOK_PATTERN})\s+(?P<chapter>\d{{1,3}})\s*[:：]\s*(?P<verse>\d{{1,3}})(?:\s*[-–—]\s*(?P<verse_end>\d{{1,3}}))?",
+    rf"(?<![\w])(?:(?P<prefix>[1-3]|[Ii]{{1,3}}|{'|'.join(PREFIX_WORDS)})\s+)?(?P<book>{_BOOK_PATTERN})\s+"
+    r"(?:(?:pasal|bab|chapter)\s+)?(?P<chapter>\d{1,3})"
+    r"(?:\s*[:：]\s*|\.(?=\d)|,?\s+(?:ayat|verses?|ay\.)\s+)"
+    r"(?P<verse>\d{1,3})"
+    r"(?:(?:\s*[-–—]\s*|\s+(?:sampai dengan|sampai|hingga|to|through|thru)\s+)(?P<verse_end>\d{1,3}))?",
     re.IGNORECASE,
 )
 
@@ -111,6 +138,25 @@ class Citation:
     display_id: str
     start: int
     end: int
+    usfm: str | None = None
+    chapter: int = 0
+    verse: int = 0
+    verse_end: int | None = None
+    new_testament: bool = False
+
+    def bible(self) -> dict | None:
+        """Where a Bible page can open this passage. None when the book is unclear."""
+        if not self.usfm:
+            return None
+        return {
+            "usfm": self.usfm,
+            "chapter": self.chapter,
+            "verse": self.verse,
+            "verse_end": self.verse_end,
+            "nt": self.new_testament,
+            "en": self.display_en,
+            "id": self.display_id,
+        }
 
     def format(self, language: str) -> str:
         return self.display_en if language == "en" else self.display_id
@@ -121,9 +167,14 @@ def find_citations(text: str) -> list[Citation]:
     for match in _CITATION_RE.finditer(text):
         book_name = match.group("book")
         display_en, display_id, numbered = _BOOK_INDEX[book_name.casefold()]
+        book_en = display_en
         prefix = _prefix_number(match.group("prefix"))
         if prefix and not numbered:
             continue
+        if prefix:
+            usfm = NUMBERED_USFM.get(book_en, {}).get(prefix)
+        else:
+            usfm = USFM.get(book_en)
         if prefix:
             display_en = f"{prefix} {display_en}"
             display_id = f"{prefix} {display_id}"
@@ -137,6 +188,11 @@ def find_citations(text: str) -> list[Citation]:
                 display_id=f"{display_id} {chapter}:{verse_text}",
                 start=match.start(),
                 end=match.end(),
+                usfm=usfm,
+                chapter=chapter,
+                verse=verse,
+                verse_end=verse_end if verse_end and verse_end > verse else None,
+                new_testament=book_en in _NEW_TESTAMENT,
             )
         )
     return found

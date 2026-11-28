@@ -1050,7 +1050,20 @@ class SessionPipeline:
                     banner = WAITING
                 else:
                     banner = "No audio from the operator microphone"
+                await self._settle_after_stall()
                 await self._set_status("paused", banner)
+
+    async def _settle_after_stall(self) -> None:
+        """Audio stopped mid-sentence. Finish what was heard instead of leaving it grey."""
+        action = None
+        ticket_epoch = None
+        async with self.lock:
+            if len(self.buffer) and self.speech_active:
+                action = self._detach_buffer()
+                ticket_epoch = self._take_ticket()
+        if action is not None and ticket_epoch is not None:
+            await self._finalize_detached(action, "stall", ticket_epoch[0], ticket_epoch[1])
+        await self._flush_held_sentence()
 
     def _standing_banner(self) -> str:
         if self.doc.get("development_translator"):
@@ -1081,6 +1094,7 @@ class SessionPipeline:
             line.listener_translation = listener_translation
             line.reference_en = reference_en
             line.reference_id = reference_id
+            line.bible = reference.bible() if reference is not None else None
             return
         line.suppressed = False
         line.listener_original = line.original
@@ -1088,6 +1102,7 @@ class SessionPipeline:
         if citation is not None:
             line.reference_en = citation.display_en
             line.reference_id = citation.display_id
+            line.bible = citation.bible()
 
     def _context(self) -> list[tuple[str, str]]:
         rows = []

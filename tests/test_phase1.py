@@ -791,3 +791,56 @@ async def test_a_reopened_service_keeps_counting_from_its_last_line():
     await speak(pipe)
     later = [line for line in pipe.doc["lines"] if line["id"] != "L00001"]
     assert later and later[0]["t0"] >= 112.4
+
+
+def test_spoken_verse_references_point_at_a_bible_page():
+    cases = {
+        "Please open John 3:16 with me": ("JHN", 3, 16, None, True, "Yohanes 3:16"),
+        "mari buka Yohanes pasal 3 ayat 16 sampai 18": ("JHN", 3, 16, 18, True, "Yohanes 3:16-18"),
+        "John chapter 3 verse 16": ("JHN", 3, 16, None, True, "Yohanes 3:16"),
+        "baca Yohanes 3.16": ("JHN", 3, 16, None, True, "Yohanes 3:16"),
+        "1 Yohanes 4:8": ("1JN", 4, 8, None, True, "1 Yohanes 4:8"),
+        "Kejadian 1 ayat 1 sampai 3": ("GEN", 1, 1, 3, False, "Kejadian 1:1-3"),
+        "Psalm 23:1 to 4": ("PSA", 23, 1, 4, False, "Mazmur 23:1-4"),
+        "second Corinthians 5:17": ("2CO", 5, 17, None, True, "2 Korintus 5:17"),
+    }
+    for text, (usfm, chapter, verse, verse_end, nt, display_id) in cases.items():
+        found = primary_citation(text)
+        assert found is not None, text
+        bible = found.bible()
+        assert (bible["usfm"], bible["chapter"], bible["verse"], bible["verse_end"], bible["nt"]) == (usfm, chapter, verse, verse_end, nt), text
+        assert bible["id"] == display_id, text
+    assert primary_citation("Samuel 3:4").bible() is None
+    assert primary_citation("we met at 3.16 pm") is None
+    assert primary_citation("pada pasal 3 ayat 16") is None
+
+
+@pytest.mark.asyncio
+async def test_a_line_that_cites_a_verse_carries_its_bible_page():
+    pipe = pipeline_for(["Mari", "buka", "Yohanes", "pasal", "3", "ayat", "16."], language="id")
+    await speak(pipe)
+    line = pipe.doc["lines"][0]
+    assert line["bible"]["usfm"] == "JHN"
+    assert line["bible"]["verse"] == 16
+    from app.captions import project_line
+
+    assert project_line(line, "listener")["bible"]["usfm"] == "JHN"
+
+
+@pytest.mark.asyncio
+async def test_a_microphone_that_stops_mid_sentence_finishes_the_line():
+    config = PipelineConfig(**{**FAST.__dict__, "capture_stall_seconds": 0.3})
+    pipe = pipeline_for(["Hello", "church", "this", "morning"], config=config)
+    await pipe.start()
+    await feed(pipe, 1.0, 0.25)
+    await pipe.idle()
+    assert pipe.doc["provisional"]
+    for _ in range(30):
+        if pipe.doc["status"] == "paused":
+            break
+        await asyncio.sleep(0.1)
+    await pipe.idle()
+    assert pipe.doc["status"] == "paused"
+    assert pipe.doc["provisional"] is None
+    assert "church" in " ".join(line["original"] for line in pipe.doc["lines"])
+    await pipe.stop()

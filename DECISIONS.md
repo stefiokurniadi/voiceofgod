@@ -26,7 +26,9 @@ The plan named Redis. Current Redis server releases are RSALv2/SSPL, which are n
 
 ## Scripture and singing
 
-No Bible text and no lyrics are shipped. A book name plus chapter and verse is a citation. A long tail after a citation is treated as a reading: listeners see the reference and a short status, and the operator can restore the line. A short mention such as "turn to John 3:16" is left in the caption. Music and silence do not become captions. Sustained non-speech energy shows a Worship banner instead of lyrics.
+No Bible text and no lyrics are shipped. A book name plus chapter and verse is a citation. A long tail after a citation is treated as a reading: listeners see the reference and a short status, and the operator can restore the line. A short mention such as "turn to John 3:16" is left in the caption. Music and silence do not become captions.
+
+A cited passage, written ("John 3:16", "Yohanes 3.16") or spoken ("Yohanes pasal 3 ayat 16 sampai 18", "John chapter 3 verse 16"), opens a pop-up on the listener page with that passage on bible.com in an iframe. This service still stores and sends no Bible text: the page is YouVersion's own, shown under its licence. English is NKJV (version 114). Indonesian is TB2, which YouVersion carries for the New Testament only (PBTB2, version 2863), so an Old Testament passage opens in TB (version 306). The listener's reading language is the default; the pop-up toggles between the two. bible.com allows framing only from HTTPS pages, and the frame must not be sandboxed. Showing NKJV or TB2 text inside this app instead would need a licence: API.Bible for NKJV, and Lembaga Alkitab Indonesia for TB2. This was added on 28 November 2026. Sustained non-speech energy shows a Worship banner instead of lyrics.
 
 ## Glossary
 
