@@ -138,6 +138,8 @@ class SessionPipeline:
         # A recognizer that can stream (Soniox) keeps one connection open per session.
         self._stream = None
         self._stream_key: tuple[str, str | None] | None = None
+        # The stream that dropped. Its words still cover the phrase it was hearing.
+        self._previous_stream = None
 
     async def start(self) -> None:
         self.started = True
@@ -829,11 +831,17 @@ class SessionPipeline:
         key = (language, self.glossary.hotwords(language))
         stream = self._stream
         between_phrases = not self.speech_active and len(self.buffer) == 0
-        if stream is not None and (stream.failed or stream.closed or (key != self._stream_key and between_phrases)):
+        dropped = stream is not None and (stream.failed or stream.closed)
+        if dropped or (stream is not None and key != self._stream_key and between_phrases):
+            self._previous_stream = stream if dropped else None
             self._close_stream()
             stream = None
         if stream is None:
-            if not between_phrases:
+            # A first stream waits for a phrase boundary. A dropped one reopens at
+            # once: continuous preaching may not pause for minutes, and the
+            # per-clip fallback is far slower. The phrase already being heard
+            # uses the fallback until the next cut.
+            if not between_phrases and not dropped:
                 return
             try:
                 stream = opener(key[0], key[1], chunk_start)
@@ -861,14 +869,31 @@ class SessionPipeline:
         origin: float | None = None,
     ) -> Transcript:
         stream = self._stream
-        if stream is not None and origin is not None and stream.usable_for(origin):
+        if stream is not None and origin is not None:
             end = origin + len(audio) / self.config.sample_rate
-            if whole:
-                words = await asyncio.to_thread(stream.finalize, origin, end)
-            else:
-                words = stream.words(origin, end)
-            if not stream.failed:
-                return Transcript(words)
+            # Speech ended about one hangover before the end of this audio.
+            speech_end = end - self.config.hangover_seconds + 0.15
+            if stream.usable_for(origin):
+                if whole:
+                    words = await asyncio.to_thread(stream.finalize, origin, end, 1.5, speech_end)
+                else:
+                    words = stream.words(origin, end)
+                if not stream.failed:
+                    return Transcript(words)
+            previous = self._previous_stream
+            if previous is not None and previous.origin <= origin + 1e-3 < stream.origin < end and not stream.failed:
+                # The stream dropped during this phrase. The old one heard the
+                # start and the new one hears the rest, so no slow per-clip call.
+                split = stream.origin
+                before = previous.words(origin, split)
+                if whole:
+                    after = await asyncio.to_thread(stream.finalize, split, end, 1.5, speech_end)
+                else:
+                    after = stream.words(split, end)
+                shift = split - origin
+                tail = [Word(word.text, word.start + shift, word.end + shift) for word in after]
+                tail = drop_echo([word.text for word in before[-ECHO_WORDS:]], tail)
+                return Transcript(list(before) + tail)
         if whole:
             self._billed_pcm = b""
             self._cached_words = []

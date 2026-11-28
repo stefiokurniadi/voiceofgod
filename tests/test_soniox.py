@@ -353,3 +353,101 @@ async def test_soniox_streams_one_connection_for_a_live_session():
             break
         await asyncio.sleep(0.01)
     assert sockets[0].sent[-1] == ""
+
+
+def test_a_phrase_soniox_already_heard_does_not_wait_for_it():
+    import time as _time
+
+    from app.stt import SonioxStream
+
+    class Quiet(_LiveSocket):
+        """Reports progress and words, but never answers a finalize."""
+
+        def send(self, data):
+            self.sent.append(data)
+            if isinstance(data, bytes):
+                self.audio_bytes += len(data)
+                self.inbox.put(json.dumps({
+                    "tokens": [{"text": "Hello", "is_final": False, "start_ms": 100, "end_ms": 400}],
+                    "total_audio_proc_ms": self.audio_bytes / 32,
+                }))
+            elif data == "":
+                self.inbox.put(json.dumps({"tokens": [], "finished": True}))
+
+    sock = Quiet()
+    stream = SonioxStream("secret", {}, origin=10.0, connect=lambda url, **kw: sock)
+    stream.feed(b"\x00\x00" * 16000)
+    for _ in range(100):
+        if stream.processed_ms >= 1000:
+            break
+        _time.sleep(0.01)
+    started = _time.monotonic()
+    words = stream.finalize(10.0, 11.0, wait=1.5, settled_by=10.5)
+    assert _time.monotonic() - started < 0.2
+    assert [word.text for word in words] == ["Hello"]
+    started = _time.monotonic()
+    stream.finalize(10.0, 11.0, wait=0.4, settled_by=12.0)
+    assert _time.monotonic() - started >= 0.35
+    stream.close()
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_soniox_stream_reopens_while_the_preacher_keeps_talking():
+    from app.pipeline import SessionPipeline
+    from tests.test_phase1 import document, feed
+
+    sockets = []
+
+    def connect(url, **kwargs):
+        del url, kwargs
+        sockets.append(_LiveSocket())
+        return sockets[-1]
+
+    pipe = SessionPipeline(document(), MemoryRepository(), SonioxRecognizer("secret", connect=connect), GlossaryTranslator(), Glossary.load(GLOSSARY_PATH), FAST)
+    await pipe.start()
+    await feed(pipe, 0.4, 0.0)
+    await feed(pipe, 1.0, 0.25)
+    assert len(sockets) == 1
+    assert pipe.speech_active
+    pipe._stream.failed = True
+    await feed(pipe, 0.4, 0.25)
+    assert len(sockets) == 2
+    assert pipe._stream is not None and not pipe._stream.failed
+    await pipe.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_phrase_heard_across_a_dropped_stream_uses_both_streams():
+    from app.captions import Word
+    from app.pipeline import SessionPipeline
+    from tests.test_phase1 import document
+
+    class Heard:
+        def __init__(self, origin, words, failed=False):
+            self.origin = origin
+            self.failed = failed
+            self.closed = False
+            self._words = words
+
+        def usable_for(self, start):
+            return not self.failed and start + 1e-3 >= self.origin
+
+        def words(self, start, end, final_only=False):
+            return [Word(text, s - start, e - start) for text, s, e in self._words if start <= (s + e) / 2 < end]
+
+        def finalize(self, start, end, wait=1.5, settled_by=None):
+            return self.words(start, end)
+
+    class NoPerClip(SonioxRecognizer):
+        def transcribe(self, *args, **kwargs):
+            raise AssertionError("the slow per-clip path must not run")
+
+    pipe = SessionPipeline(document(), MemoryRepository(), NoPerClip("secret"), GlossaryTranslator(), Glossary.load(GLOSSARY_PATH), FAST)
+    pipe._previous_stream = Heard(0.0, [("Saudara", 10.1, 10.5), ("saudara,", 10.5, 11.0), ("mungkin", 11.1, 11.5)], failed=True)
+    pipe._stream = Heard(11.6, [("di", 11.7, 11.9), ("tempat", 12.0, 12.4), ("ini.", 12.4, 12.8)])
+    audio = np.full(int(16000 * 3.0), 0.2, dtype=np.float32)
+    grey = await pipe._recognize(audio, "id", None, origin=10.0)
+    assert [word.text for word in grey.words] == ["Saudara", "saudara,", "mungkin", "di", "tempat", "ini."]
+    assert grey.words[3].start == pytest.approx(1.7)
+    final = await pipe._recognize(audio, "id", None, whole=True, origin=10.0)
+    assert [word.text for word in final.words][-1] == "ini."

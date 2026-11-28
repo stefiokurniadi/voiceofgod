@@ -581,8 +581,8 @@ class SonioxRecognizer:
         if not pcm:
             return Transcript([])
         config = soniox_request(self.model, language, hotwords)
-        with self._lock:
-            tokens = self._transcribe_locked(pcm, config)
+        # Each call has its own connection, so sessions do not wait on each other.
+        tokens = self._transcribe_locked(pcm, config)
         return Transcript(words_from_soniox(tokens))
 
     def _transcribe_locked(self, pcm: bytes, config: dict) -> list[dict]:
@@ -642,6 +642,8 @@ class SonioxStream:
         self._fin = threading.Event()
         # Session time up to which words were already given to a final line.
         self.taken_until: float | None = None
+        # How much audio Soniox has processed, from its own replies.
+        self.processed_ms = 0.0
         self._thread = threading.Thread(target=self._run, name="soniox-stream", daemon=True)
         self._thread.start()
 
@@ -693,9 +695,19 @@ class SonioxStream:
                 chosen.append(Word(word.text, max(0.0, self.origin + word.start - start), self.origin + word.end - start))
         return chosen
 
-    def finalize(self, start: float, end: float, wait: float = 2.5) -> list[Word]:
-        """Ask Soniox to settle everything heard so far, then read the words."""
-        if not self.failed and not self.closed:
+    def heard_until(self) -> float:
+        """Session time up to which Soniox has processed the audio."""
+        return self.origin + self.processed_ms / 1000.0
+
+    def finalize(self, start: float, end: float, wait: float = 1.5, settled_by: float | None = None) -> list[Word]:
+        """Words for a finished phrase.
+
+        When Soniox has already processed the audio past the end of the speech
+        (settled_by), its words are used at once. Otherwise it is asked to
+        settle what it heard, for at most `wait` seconds.
+        """
+        ready = settled_by is not None and self.heard_until() >= settled_by
+        if not ready and not self.failed and not self.closed:
             self._fin.clear()
             try:
                 self._outbox.put_nowait({"type": "finalize"})
@@ -763,13 +775,19 @@ class SonioxStream:
                 with self._lock:
                     self._final.extend(finals)
                     self._partial = partial
+                    processed = body.get("total_audio_proc_ms")
+                    if isinstance(processed, (int, float)) and processed > self.processed_ms:
+                        self.processed_ms = float(processed)
                 if fin:
                     self._fin.set()
                 if body.get("finished"):
+                    if not self.closed:
+                        logger.warning("Soniox ended the stream; opening a new one")
+                        self.failed = True
                     break
-        except Exception:
+        except Exception as error:
             if not self.closed:
-                logger.info("Soniox stream closed")
+                logger.warning("Soniox stream dropped (%s); opening a new one", type(error).__name__)
             self.failed = True
         finally:
             self._fin.set()
