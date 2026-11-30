@@ -571,9 +571,12 @@ class SonioxRecognizer:
     def close(self) -> None:
         return None
 
-    def open_stream(self, language: str, hotwords: str | None, origin: float) -> SonioxStream:
+    def open_stream(self, language: str, hotwords: str | None, origin: float, on_update=None) -> SonioxStream:
         """A live connection for one session, starting at that session's time."""
-        return SonioxStream(self.api_key, soniox_request(self.model, language, hotwords), origin, connect=self.connect, timeout=self.timeout)
+        return SonioxStream(
+            self.api_key, soniox_request(self.model, language, hotwords), origin,
+            connect=self.connect, timeout=self.timeout, on_update=on_update,
+        )
 
     def transcribe(self, audio, language: str, hotwords: str | None = None) -> Transcript:
         samples = np.asarray(audio if audio is not None else [], dtype=np.float32)
@@ -627,8 +630,10 @@ class SonioxStream:
     line costs no network round trip and audio is sent to Soniox only once.
     """
 
-    def __init__(self, api_key: str, config: dict, origin: float, connect=None, timeout: float = 10.0):
+    def __init__(self, api_key: str, config: dict, origin: float, connect=None, timeout: float = 10.0, on_update=None):
         self.origin = float(origin)
+        # Called from the reader thread each time new words arrive.
+        self.on_update = on_update
         self.failed = False
         self.closed = False
         self._api_key = api_key
@@ -780,6 +785,11 @@ class SonioxStream:
                         self.processed_ms = float(processed)
                 if fin:
                     self._fin.set()
+                if (finals or partial) and self.on_update is not None:
+                    try:
+                        self.on_update()
+                    except Exception:
+                        logger.debug("Soniox update callback failed", exc_info=True)
                 if body.get("finished"):
                     if not self.closed:
                         logger.warning("Soniox ended the stream; opening a new one")

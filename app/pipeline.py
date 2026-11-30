@@ -59,6 +59,8 @@ class PipelineConfig:
     carry_quiet_seconds: float = 1.5
     sentence_wait_seconds: float = 6.0
     state_save_seconds: float = 2.0
+    # A streaming recognizer pushes new words at most this often.
+    stream_push_seconds: float = 0.1
     # Translate the grey line at most this often so translation readers are not
     # left with a blank screen while the preacher talks. 0 turns it off.
     provisional_translate_seconds: float = 1.5
@@ -140,6 +142,8 @@ class SessionPipeline:
         self._stream_key: tuple[str, str | None] | None = None
         # The stream that dropped. Its words still cover the phrase it was hearing.
         self._previous_stream = None
+        self._pushed_at = 0.0
+        self._push_pending = False
 
     async def start(self) -> None:
         self.started = True
@@ -844,13 +848,48 @@ class SessionPipeline:
             if not between_phrases and not dropped:
                 return
             try:
-                stream = opener(key[0], key[1], chunk_start)
+                stream = self._open_stream(opener, key, chunk_start)
             except Exception:
                 logger.exception("could not open a speech stream for session %s", self.doc["id"])
                 return
             self._stream = stream
             self._stream_key = key
         stream.feed(float_to_pcm16(samples))
+
+    def _open_stream(self, opener, key, origin: float):
+        """Open a stream that pushes its words to the screen as soon as they arrive."""
+        loop = asyncio.get_running_loop()
+
+        def arrived() -> None:
+            loop.call_soon_threadsafe(self._stream_words_arrived)
+
+        try:
+            return opener(key[0], key[1], origin, on_update=arrived)
+        except TypeError:
+            return opener(key[0], key[1], origin)
+
+    def _stream_words_arrived(self) -> None:
+        """New words from the stream: show them now, not at the next 0.6 s poll."""
+        if not self.started or self.failure_hold or not self.speech_active or not len(self.buffer):
+            return
+        now = time.monotonic()
+        wait = self.config.stream_push_seconds - (now - self._pushed_at)
+        if wait > 0:
+            # Too soon after the last push: show these words a moment later, not at the next poll.
+            if not self._push_pending:
+                self._push_pending = True
+
+                def later() -> None:
+                    self._push_pending = False
+                    self._stream_words_arrived()
+
+                asyncio.get_running_loop().call_later(wait, later)
+            return
+        self._pushed_at = now
+        if self.decoding:
+            self.dirty = True
+            return
+        self._spawn(self._decode())
 
     def _close_stream(self) -> None:
         stream = self._stream

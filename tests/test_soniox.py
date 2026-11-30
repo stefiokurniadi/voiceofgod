@@ -451,3 +451,45 @@ async def test_a_phrase_heard_across_a_dropped_stream_uses_both_streams():
     assert grey.words[3].start == pytest.approx(1.7)
     final = await pipe._recognize(audio, "id", None, whole=True, origin=10.0)
     assert [word.text for word in final.words][-1] == "ini."
+
+
+
+@pytest.mark.asyncio
+async def test_soniox_words_reach_the_screen_without_waiting_for_the_next_poll():
+    import asyncio
+
+    from app.pipeline import PipelineConfig, SessionPipeline
+    from tests.test_phase1 import document, feed
+
+    class Pushing(_LiveSocket):
+        """Sends a word as soon as speech audio arrives."""
+
+        def send(self, data):
+            self.sent.append(data)
+            if isinstance(data, bytes):
+                self.audio_bytes += len(data)
+                if self.audio_bytes > 16000 and not getattr(self, "_said", False):
+                    self._said = True
+                    self.inbox.put(json.dumps({"tokens": [{"text": "Hello", "is_final": False, "start_ms": 500, "end_ms": 900}]}))
+            elif data == "":
+                self.inbox.put(json.dumps({"tokens": [], "finished": True}))
+
+    sockets = []
+
+    def connect(url, **kwargs):
+        sockets.append(Pushing())
+        return sockets[-1]
+
+    # A poll interval far longer than the test, so only a push can show the word.
+    config = PipelineConfig(**{**FAST.__dict__, "decode_interval_seconds": 30.0})
+    pipe = SessionPipeline(document(), MemoryRepository(), SonioxRecognizer("secret", connect=connect), GlossaryTranslator(), Glossary.load(GLOSSARY_PATH), config)
+    await pipe.start()
+    await feed(pipe, 0.4, 0.0)
+    pipe.last_decode_session_time = pipe.session_time
+    await feed(pipe, 0.8, 0.25)
+    for _ in range(50):
+        if pipe.doc.get("provisional"):
+            break
+        await asyncio.sleep(0.02)
+    assert pipe.doc["provisional"] and "Hello" in pipe.doc["provisional"]["original"]
+    await pipe.stop()
